@@ -38,9 +38,9 @@ public class UserNotificationSetting extends BaseTimeEntity {
 	private LocalTime notifyAt;
 
 	@Builder
-	private UserNotificationSetting(String userId, LocalTime notifyAt) {
+	private UserNotificationSetting(String userId, LocalTime notifyAt, boolean enabled) {
 		this.userId = userId;
 		this.notifyAt = notifyAt;
-		this.enabled = true;
+		this.enabled = enabled;
 	}
 }

@@ -60,6 +60,14 @@ public class User extends BaseSoftDeleteEntity {
 		this.passwordHash = passwordHash;
 	}
 
+	// 온보딩 완료 처리. 타임존이 함께 오면 사용자 타임존을 바꾼다(null이면 유지)
+	public void completeOnboarding(String timezone) {
+		this.onboardingCompleted = true;
+		if (timezone != null) {
+			this.timezone = timezone;
+		}
+	}
+
 	@Builder
 	private User(String email, String passwordHash, String nickname, AuthProvider provider,
 		String providerId, String timezone) {
