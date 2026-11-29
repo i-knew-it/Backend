@@ -259,6 +259,42 @@ class AuthControllerTest {
 	}
 
 	@Test
+	void 가입과_로그인_응답에_온보딩_완료_여부가_담긴다() throws Exception {
+		String email = uniqueEmail();
+
+		// 가입 직후와 온보딩 전 로그인은 false
+		MvcResult signup = signup(email);
+		assertThat((Boolean) JsonPath.read(signup.getResponse().getContentAsString(), "$.user.onboardingCompleted")).isFalse();
+		MvcResult beforeOnboarding = login(email, PASSWORD);
+		assertThat((Boolean) JsonPath.read(beforeOnboarding.getResponse().getContentAsString(), "$.user.onboardingCompleted"))
+			.isFalse();
+
+		// 온보딩을 마친 뒤 로그인하면 true
+		mockMvc.perform(post("/onboarding/complete")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + accessTokenOf(beforeOnboarding))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"fields\":[{\"conceptTag\":\"OS\",\"level\":\"BEGINNER\"}],\"notifyAt\":\"09:00\",\"timezone\":\"Asia/Seoul\"}"))
+			.andExpect(status().isOk());
+		MvcResult afterOnboarding = login(email, PASSWORD);
+		assertThat((Boolean) JsonPath.read(afterOnboarding.getResponse().getContentAsString(), "$.user.onboardingCompleted"))
+			.isTrue();
+	}
+
+	@Test
+	void 토큰_재발급_응답에는_사용자_정보가_없다() throws Exception {
+		String email = uniqueEmail();
+		MvcResult signup = signup(email);
+
+		MvcResult refreshed = refresh(refreshTokenOf(signup));
+
+		// 재발급은 accessToken만 준다. 사용자 정보와 온보딩 여부는 GET /users/me로 받는다
+		assertThat(refreshed.getResponse().getStatus()).isEqualTo(200);
+		assertThat(accessTokenOf(refreshed)).isNotBlank();
+		java.util.Map<String, Object> body = JsonPath.read(refreshed.getResponse().getContentAsString(), "$");
+		assertThat(body.keySet()).containsExactly("accessToken");
+	}
+
+	@Test
 	void 비밀번호가_틀리거나_없는_이메일은_같은_INVALID_CREDENTIALS다() throws Exception {
 		String email = uniqueEmail();
 		signup(email);

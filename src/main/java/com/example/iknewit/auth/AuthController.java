@@ -44,6 +44,7 @@ public class AuthController {
 
 	@Operation(summary = "이메일 회원가입",
 		description = "Access Token은 본문으로, Refresh Token은 HttpOnly 쿠키(Set-Cookie)로 내려갑니다. "
+			+ "본문의 user.onboardingCompleted는 가입 직후라 항상 false입니다. "
 			+ "비밀번호는 8~72자이며 영문 대문자·소문자·숫자·특수문자를 각각 1개 이상 포함해야 합니다.")
 	@ApiResponse(responseCode = "201", description = "가입 성공")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 요청 값 오류(비밀번호 규칙, 비밀번호 확인 불일치, 닉네임 규칙 등)")
@@ -56,6 +57,8 @@ public class AuthController {
 
 	@Operation(summary = "이메일 로그인",
 		description = "Access Token은 본문으로, Refresh Token은 HttpOnly 쿠키로 내려갑니다. "
+			+ "본문의 user.onboardingCompleted로 온보딩 화면으로 보낼지 바로 판단할 수 있습니다(로그인 시점의 값이며, "
+			+ "새로고침 후에는 GET /users/me로 다시 받습니다). "
 			+ "다른 기기에서 로그인되어 있었다면 그 기기는 로그아웃됩니다.")
 	@ApiResponse(responseCode = "200", description = "로그인 성공")
 	@ApiResponse(responseCode = "401", description = "INVALID_CREDENTIALS: 이메일 없음 또는 비밀번호 불일치")

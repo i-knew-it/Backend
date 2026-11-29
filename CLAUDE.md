@@ -260,7 +260,7 @@ GET    /admin/ai-usage
 | 타임존 | 온보딩 때 저장, 설정에서 변경 가능 |
 | 커서 페이지네이션 | 불투명 커서 (ULID 그대로, 프론트는 의미 해석 안 함) |
 | 소셜 로그인 | 프론트가 `GET /auth/oauth2/authorize/google`로 이동 → 성공 시 서버가 Refresh 쿠키만 세팅하고 `{FRONTEND_URL}/auth/callback`으로 리다이렉트(토큰은 URL에 싣지 않음) → 프론트가 `POST /auth/token/refresh`로 Access Token 수령 → `GET /users/me`로 사용자 정보 조회(새로고침 후 복구도 같은 순서: refresh → me). 실패 시 `{FRONTEND_URL}/login?error=코드` |
-| 회원가입 | 이메일·비밀번호·비밀번호 확인·닉네임. 닉네임 2~20자(한글·영문·숫자·`_`), 중복 허용. 비밀번호 8~72자, 영문 대·소문자·숫자·특수문자 각 1개 이상, 공백 불가 |
+| 회원가입 | 이메일·비밀번호·비밀번호 확인·닉네임. 닉네임 2~20자(한글·영문·숫자·`_`), 중복 허용. 비밀번호 8~72자, 영문 대·소문자·숫자·특수문자 각 1개 이상, 공백 불가. 가입·로그인 응답은 `{accessToken, user:{id, email, nickname, onboardingCompleted}}`(온보딩 화면으로 보낼지 바로 판단하는 용도이며 응답 시점의 값), 토큰 재발급 응답은 `{accessToken}`만 담는다(사용자 정보는 `GET /users/me`). 성공 응답은 `data`로 감싸지 않고 본문 그대로 내려간다 |
 | 비밀번호 재설정 | 프론트가 `POST /auth/password/forgot {email}` (항상 200, 가입 여부를 알려주지 않음) → 메일의 링크 `{FRONTEND_URL}/reset-password?token=...`(30분, 1회용) → 프론트의 해당 페이지가 `POST /auth/password/reset {token, newPassword, newPasswordConfirm}` 호출 → 성공하면 모든 기기가 로그아웃되므로 로그인 화면으로 이동. 같은 이메일은 1시간 3회까지 요청 가능 |
 | 온보딩 | `POST /onboarding/complete {fields:[{conceptTag, level}], notifyAt, timezone}`을 가입 직후 1회 호출(이미 완료면 409). 분야는 13개(OS, Network, DB, DataStructure, Algorithm, Java, Python, JavaScript, TypeScript, CppLang, Spring, React, NodeJS)에서 중복 없이 선택, 수준은 BEGINNER/ELEMENTARY/INTERMEDIATE. `notifyAt`이 없으면 알림 꺼짐. 타임존은 `users.timezone`에 저장한다(`user_notification_settings`에는 timezone 컬럼이 없음). 완료 여부는 `GET /onboarding/status` |
 | 오늘의 질문 | `GET /questions/today`. "오늘"은 사용자 타임존 기준 날짜이고 하루 고정(같은 날 몇 번을 호출해도 같은 질문). 사용자의 (분야, 수준)에 맞는 질문 중 최근 30일에 나오지 않은 것을 랜덤 선택하고, 소진되면 가장 오래전에 나온 질문을 다시 낸다. 응답에 채점 기준(`evaluation_criteria`)은 절대 포함하지 않는다 |
