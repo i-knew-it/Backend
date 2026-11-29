@@ -183,6 +183,6 @@ public class AuthService {
 			.expiresAt(refreshToken.expiresAt())
 			.build());
 		return new AuthResult(accessToken, refreshToken.token(),
-			new UserSummary(user.getId(), user.getEmail(), user.getNickname()));
+			new UserSummary(user.getId(), user.getEmail(), user.getNickname(), user.isOnboardingCompleted()));
 	}
 }
