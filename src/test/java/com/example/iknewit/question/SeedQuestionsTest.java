@@ -123,4 +123,30 @@ class SeedQuestionsTest {
 		}
 		assertThat(assignedCombinations).hasSize(39);
 	}
+
+	private Question seededByTitle(String titlePrefix) {
+		return seeded().stream().filter(q -> q.getContent().startsWith(titlePrefix)).findFirst().orElseThrow();
+	}
+
+	@SuppressWarnings("unchecked")
+	private List<String> criteria(Question question, String key) {
+		return (List<String>) question.getEvaluationCriteria().get(key);
+	}
+
+	// V6가 UPDATE로 고친 문항이 보정된 기준을 갖는지 확인한다 (V5만 적용된 상태로 되돌아가는 일을 막는다)
+	@Test
+	void V6으로_보정한_문항은_보정된_채점_기준을_가진다() {
+		// 정적 메서드에 인스턴스를 명시적으로 넘겨 상태에 접근하는 올바른 설명은 오답이 아니다
+		Question staticMethod = seededByTitle("클래스의 인스턴스 메서드, 클래스 메서드, 정적 메서드");
+		assertThat(criteria(staticMethod, "commonMistakes"))
+			.containsExactly("정적 메서드는 인스턴스를 전달받지 않아도 self가 자동으로 제공된다고 설명");
+		assertThat(criteria(staticMethod, "mustInclude")).hasSize(3);
+
+		// 소유 포인터와 비소유 포인터의 복사 정책을 구분하고, 이중 해제 방지 기준은 유지한다
+		Question copy = seededByTitle("복사 생성자와 대입 연산자");
+		assertThat(criteria(copy, "mustInclude"))
+			.noneMatch(item -> item.equals("포인터 멤버가 있으면 깊은 복사를 직접 구현"))
+			.anyMatch(item -> item.contains("소유하는 raw 포인터") && item.contains("비소유 포인터"))
+			.anyMatch(item -> item.contains("이중 해제"));
+	}
 }
