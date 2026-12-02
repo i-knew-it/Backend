@@ -162,6 +162,29 @@ class AnswerControllerTest {
 	}
 
 	@Test
+	void 정확히_500자는_허용한다() throws Exception {
+		User user = saveUser();
+		Question question = saveQuestion();
+		assign(user, question, today());
+
+		submit(user, question.getId(), "가".repeat(500)).andExpect(status().isAccepted());
+	}
+
+	@Test
+	void 최대_길이를_넘으면_400이고_저장하지_않는다() throws Exception {
+		User user = saveUser();
+		Question question = saveQuestion();
+		assign(user, question, today());
+
+		submit(user, question.getId(), "가".repeat(501))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"))
+			.andExpect(jsonPath("$.error.message").value("답변은 500자 이하로 입력해주세요."));
+
+		assertThat(answerCount(user)).isZero();
+	}
+
+	@Test
 	void 본문_필드가_빠지면_VALIDATION_ERROR다() throws Exception {
 		User user = saveUser();
 		String token = "Bearer " + jwtProvider.createAccessToken(user.getId());
