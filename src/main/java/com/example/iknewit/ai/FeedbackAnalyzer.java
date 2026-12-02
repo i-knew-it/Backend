@@ -31,23 +31,24 @@ public class FeedbackAnalyzer {
 	@Async
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
 	public void onAnswerSubmitted(AnswerSubmitted event) {
-		analyze(event.answerId());
+		analyze(event.answerId(), event.attempt());
 	}
 
-	void analyze(String answerId) {
+	void analyze(String answerId, int attempt) {
 		try {
-			analysisService.analyze(answerId);
+			analysisService.analyze(answerId, attempt);
 		} catch (RuntimeException e) {
 			// 답변 원문이나 AI 응답이 로그에 남지 않도록 예외 메시지는 찍지 않고 종류만 기록
 			log.error("피드백 분석 중 예상 밖의 오류: answerId={}, error={}", answerId, e.getClass().getSimpleName());
-			markFailed(answerId);
+			markFailed(answerId, attempt);
 		}
 	}
 
-	private void markFailed(String answerId) {
+	private void markFailed(String answerId, int attempt) {
 		try {
-			// PENDING일 때만 FAILED로 바꾼다. 다른 작업이 이미 결과를 남겼다면(COMPLETED 등) 덮어쓰지 않는다
-			answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
+			// 이 시도가 아직 PENDING의 주인일 때만 FAILED로 바꾼다. 다른 작업이 이미 결과를 남겼거나
+			// 복구·재시도로 새 시도가 시작됐다면(0행) 덮어쓰지 않는다
+			answerRepository.transitionFeedbackStatus(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
 		} catch (RuntimeException e) {
 			log.error("피드백 실패 상태 저장 실패: answerId={}, error={}", answerId, e.getClass().getSimpleName());
 		}

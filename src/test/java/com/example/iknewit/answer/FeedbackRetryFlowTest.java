@@ -41,6 +41,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -170,6 +171,107 @@ class FeedbackRetryFlowTest {
 		} finally {
 			pool.shutdownNow();
 		}
+	}
+
+	private static FeedbackResult resultWith(String reason) {
+		return new FeedbackResult(List.of(new FeedbackItem(Judgment.CORRECT, "문장", reason)), new TokenUsage(100, 50));
+	}
+
+	// 복구 작업이 하는 일과 같다: 이 답변의 PENDING을 FAILED로 되돌린다(다른 테스트·로컬 데이터를 건드리지 않게 이 행만)
+	private void failPending(String answerId) {
+		jdbcTemplate.update("update answers set feedback_status = 'FAILED'::feedback_status "
+			+ "where id = ? and feedback_status = 'PENDING'", answerId);
+	}
+
+	private List<String> itemReasons(String answerId) {
+		return jdbcTemplate.queryForList("select reason from answer_feedback_items where answer_id = ? order by id",
+			String.class, answerId);
+	}
+
+	@Test
+	void 아직_도는_이전_분석이_새_분석보다_먼저_성공해도_새_분석의_결과를_덮어쓰지_못한다() throws Exception {
+		CountDownLatch aStarted = new CountDownLatch(1);
+		CountDownLatch releaseA = new CountDownLatch(1);
+		CountDownLatch bStarted = new CountDownLatch(1);
+		CountDownLatch releaseB = new CountDownLatch(1);
+		AtomicInteger calls = new AtomicInteger();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			if (calls.incrementAndGet() == 1) {
+				aStarted.countDown();
+				releaseA.await(10, TimeUnit.SECONDS);
+				return resultWith("이전 시도 A");
+			}
+			bStarted.countDown();
+			releaseB.await(10, TimeUnit.SECONDS);
+			return resultWith("새 시도 B");
+		});
+		Setup setup = userWithTodayQuestion();
+		String userId = setup.user().getId();
+		AnswerResponse submitted = submit(setup);
+		assertThat(aStarted.await(10, TimeUnit.SECONDS)).as("A 분석 시작").isTrue();
+
+		// A가 아직 도는 중에 복구가 FAILED로 되돌리고 사용자가 재시도해서 새 시도 B가 시작된다
+		failPending(submitted.answerId());
+		feedbackService.retry(userId, submitted.answerId());
+		assertThat(bStarted.await(10, TimeUnit.SECONDS)).as("B 분석 시작").isTrue();
+
+		// B가 아직 도는 중에 A가 먼저 성공한다: A의 결과가 저장되어 답변이 COMPLETED가 되면 안 된다
+		// (토큰은 썼으므로 A의 사용량은 기록된다)
+		releaseA.countDown();
+		for (int i = 0; i < 100 && usageLogCount(submitted.answerId()) < 1; i++) {
+			Thread.sleep(100);
+		}
+		assertThat(usageLogCount(submitted.answerId())).isEqualTo(1L);
+		assertThat(answerRepository.findById(submitted.answerId()).orElseThrow().getFeedbackStatus())
+			.isEqualTo(FeedbackStatus.PENDING);
+		assertThat(itemReasons(submitted.answerId())).isEmpty();
+
+		// B가 끝나면 B의 결과로 완료된다
+		releaseB.countDown();
+		assertThat(waitFor(submitted.answerId(), FeedbackStatus.COMPLETED)).isEqualTo(FeedbackStatus.COMPLETED);
+		assertThat(itemReasons(submitted.answerId())).containsExactly("새 시도 B");
+		assertThat(usageLogCount(submitted.answerId())).isEqualTo(2L);
+	}
+
+	@Test
+	void 아직_도는_이전_분석이_늦게_실패해도_새_분석이_도는_동안_FAILED로_바꾸지_못한다() throws Exception {
+		CountDownLatch aStarted = new CountDownLatch(1);
+		CountDownLatch releaseA = new CountDownLatch(1);
+		CountDownLatch bStarted = new CountDownLatch(1);
+		CountDownLatch releaseB = new CountDownLatch(1);
+		AtomicInteger calls = new AtomicInteger();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			if (calls.incrementAndGet() == 1) {
+				aStarted.countDown();
+				releaseA.await(10, TimeUnit.SECONDS);
+				throw callFailure();
+			}
+			bStarted.countDown();
+			releaseB.await(10, TimeUnit.SECONDS);
+			return resultWith("새 시도 B");
+		});
+		Setup setup = userWithTodayQuestion();
+		String userId = setup.user().getId();
+		AnswerResponse submitted = submit(setup);
+		assertThat(aStarted.await(10, TimeUnit.SECONDS)).as("A 분석 시작").isTrue();
+		failPending(submitted.answerId());
+		feedbackService.retry(userId, submitted.answerId());
+		assertThat(bStarted.await(10, TimeUnit.SECONDS)).as("B 분석 시작").isTrue();
+
+		// B가 도는 중에 A가 실패한다: 답변이 FAILED로 보이면 안 된다
+		releaseA.countDown();
+		Thread.sleep(500);
+		assertThat(answerRepository.findById(submitted.answerId()).orElseThrow().getFeedbackStatus())
+			.isEqualTo(FeedbackStatus.PENDING);
+
+		// B가 끝나면 정상적으로 완료된다
+		releaseB.countDown();
+		assertThat(waitFor(submitted.answerId(), FeedbackStatus.COMPLETED)).isEqualTo(FeedbackStatus.COMPLETED);
+		assertThat(itemReasons(submitted.answerId())).containsExactly("새 시도 B");
+	}
+
+	private long usageLogCount(String answerId) {
+		return jdbcTemplate.queryForObject("select count(*) from ai_usage_logs where answer_id = ?", Long.class, answerId);
 	}
 
 	@Test

@@ -75,7 +75,8 @@ public class AnswerFeedbackService {
 			throw new ApiException(ErrorCode.FEEDBACK_RETRY_LIMIT_EXCEEDED);
 		}
 		// 리스너가 AFTER_COMMIT에 실행되므로 PENDING 전환이 커밋된 뒤에만 분석이 시작된다
-		eventPublisher.publishEvent(new AnswerSubmitted(answerId));
+		// 시도 번호는 선점으로 올라간 재시도 횟수다. 이 번호로 시작한 분석만 이 답변의 결과를 기록할 수 있다
+		eventPublisher.publishEvent(new AnswerSubmitted(answerId, current.getFeedbackRetryCount()));
 		return toResponse(current, List.of());
 	}
 

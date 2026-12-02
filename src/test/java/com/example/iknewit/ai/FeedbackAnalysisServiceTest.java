@@ -117,7 +117,7 @@ class FeedbackAnalysisServiceTest {
 			new FeedbackItem(Judgment.WRONG, "프로세스는 독립입니다", "보충이 필요합니다.")),
 			new TokenUsage(1000, 500)));
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.COMPLETED);
 		// AI가 돌려준 순서 그대로 저장된다
@@ -139,7 +139,7 @@ class FeedbackAnalysisServiceTest {
 		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
 			.thenReturn(new FeedbackResult(List.of(new FeedbackItem(Judgment.UNCERTAIN, null, "보류")), null));
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		verify(aiFeedbackService).analyze(eq("프로세스와 스레드의 차이는?"),
 			eq(Map.of("mustInclude", List.of("메모리 독립성"))), eq(ANSWER_CONTENT));
@@ -151,7 +151,7 @@ class FeedbackAnalysisServiceTest {
 		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
 			.thenReturn(new FeedbackResult(List.of(new FeedbackItem(Judgment.UNCERTAIN, null, "보류")), null));
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.COMPLETED);
 		assertThat(usageLogs(answer)).isEmpty();
@@ -163,7 +163,7 @@ class FeedbackAnalysisServiceTest {
 		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
 			.thenThrow(new AiFeedbackException("AI 응답 형식이 올바르지 않습니다.", null, new TokenUsage(1200, 40)));
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
 		assertThat(items(answer)).isEmpty();
@@ -179,7 +179,7 @@ class FeedbackAnalysisServiceTest {
 		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
 			.thenThrow(new AiFeedbackException("AI 호출에 실패했습니다.", new IllegalStateException(), null));
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
 		assertThat(items(answer)).isEmpty();
@@ -200,7 +200,7 @@ class FeedbackAnalysisServiceTest {
 			when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
 				.thenThrow(new AiFeedbackException("AI 호출에 실패했습니다.", cause, null));
 
-			service.analyze(answer.getId());
+			service.analyze(answer.getId(), 0);
 
 			String logged = appender.list.stream().map(ILoggingEvent::getFormattedMessage).reduce("", String::concat);
 			assertThat(logged).contains("IllegalStateException <- IOException");
@@ -222,8 +222,8 @@ class FeedbackAnalysisServiceTest {
 		Answer failed = savedAnswer();
 		setStatus(failed, FeedbackStatus.FAILED);
 
-		service.analyze(completed.getId());
-		service.analyze(failed.getId());
+		service.analyze(completed.getId(), 0);
+		service.analyze(failed.getId(), 0);
 
 		verify(aiFeedbackService, never()).analyze(any(), any(), any());
 		assertThat(statusOf(completed)).isEqualTo(FeedbackStatus.COMPLETED);
@@ -244,13 +244,83 @@ class FeedbackAnalysisServiceTest {
 				new TokenUsage(1000, 500));
 		});
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		// 상태는 다른 작업의 결과(FAILED)를 유지하고, 내 항목은 저장하지 않는다
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
 		assertThat(items(answer)).isEmpty();
 		// 그래도 AI를 호출해 토큰은 썼으므로 사용량은 남긴다
 		assertThat(usageLogs(answer)).hasSize(1);
+	}
+
+	// 복구 → 재시도가 일어난 것과 같은 DB 상태: 분석 요청 시도 번호가 1 올라가고 PENDING이 된다
+	private void supersedeWithRetry(Answer answer) {
+		jdbcTemplate.update("update answers set feedback_status = 'PENDING'::feedback_status, "
+			+ "feedback_retry_count = feedback_retry_count + 1 where id = ?", answer.getId());
+	}
+
+	private int retryCountOf(Answer answer) {
+		return jdbcTemplate.queryForObject("select feedback_retry_count from answers where id = ?", Integer.class, answer.getId());
+	}
+
+	@Test
+	void 분석하는_동안_복구와_재시도로_새_시도가_시작됐다면_성공_결과로_덮어쓰지_않고_사용량만_기록한다() {
+		Answer answer = savedAnswer();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			supersedeWithRetry(answer);
+			return new FeedbackResult(List.of(new FeedbackItem(Judgment.CORRECT, "문장", "이전 시도의 결과")),
+				new TokenUsage(1000, 500));
+		});
+
+		service.analyze(answer.getId(), 0);
+
+		// 새 시도(PENDING, 시도 1)의 상태를 그대로 두고 이전 시도의 항목은 저장하지 않는다
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.PENDING);
+		assertThat(retryCountOf(answer)).isEqualTo(1);
+		assertThat(items(answer)).isEmpty();
+		// 그래도 AI를 호출해 토큰은 썼으므로 사용량은 남긴다
+		assertThat(usageLogs(answer)).hasSize(1);
+	}
+
+	@Test
+	void 분석하는_동안_새_시도가_시작됐다면_실패_기록으로_FAILED로_바꾸지_않는다() {
+		Answer answer = savedAnswer();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			supersedeWithRetry(answer);
+			throw new AiFeedbackException("AI 호출에 실패했습니다.", new IllegalStateException(), null);
+		});
+
+		service.analyze(answer.getId(), 0);
+
+		// 새 시도가 돌고 있는데 이전 시도의 실패가 FAILED로 바꾸면 안 된다
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.PENDING);
+		assertThat(retryCountOf(answer)).isEqualTo(1);
+	}
+
+	@Test
+	void 시작할_때_이미_새_시도로_밀려난_요청은_AI를_호출하지_않는다() {
+		Answer answer = savedAnswer();
+		supersedeWithRetry(answer);
+
+		service.analyze(answer.getId(), 0);
+
+		verify(aiFeedbackService, never()).analyze(any(), any(), any());
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.PENDING);
+		assertThat(items(answer)).isEmpty();
+	}
+
+	@Test
+	void 현재_시도_번호의_요청은_정상적으로_분석해_완료한다() {
+		Answer answer = savedAnswer();
+		supersedeWithRetry(answer);
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
+			.thenReturn(new FeedbackResult(List.of(new FeedbackItem(Judgment.CORRECT, "문장", "새 시도의 결과")), null));
+
+		service.analyze(answer.getId(), 1);
+
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.COMPLETED);
+		assertThat(items(answer)).hasSize(1);
+		assertThat(items(answer).get(0)).containsEntry("reason", "새 시도의 결과");
 	}
 
 	@Test
@@ -261,14 +331,14 @@ class FeedbackAnalysisServiceTest {
 			throw new AiFeedbackException("AI 호출에 실패했습니다.", new IllegalStateException(), null);
 		});
 
-		service.analyze(answer.getId());
+		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.COMPLETED);
 	}
 
 	@Test
 	void 없는_답변이면_AI를_호출하지_않고_조용히_끝낸다() {
-		service.analyze("01HNOTEXISTANSWERID00000");
+		service.analyze("01HNOTEXISTANSWERID00000", 0);
 
 		verify(aiFeedbackService, never()).analyze(any(), any(), any());
 	}
