@@ -1,10 +1,15 @@
 package com.example.iknewit.answer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
 
-import com.example.iknewit.ai.FeedbackGenerator;
+import com.example.iknewit.ai.AiFeedbackException;
+import com.example.iknewit.ai.AiFeedbackService;
+import com.example.iknewit.ai.FeedbackItem;
+import com.example.iknewit.ai.FeedbackResult;
+import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.answer.dto.AnswerRequest;
 import com.example.iknewit.answer.dto.AnswerResponse;
 import com.example.iknewit.common.LevelType;
@@ -59,9 +64,9 @@ class AnswerSubmitConcurrencyTest {
 	DailyQuestionAssignmentRepository assignmentRepository;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
-	// 실제 AI 연동 전이라 분석 단계를 가짜로 바꿔서 "실패" 상황을 만든다
+	// 실제 AI는 호출하지 않고 가짜로 바꿔서 성공·실패 상황을 만든다
 	@MockitoBean
-	FeedbackGenerator feedbackGenerator;
+	AiFeedbackService aiFeedbackService;
 
 	private final String tag = "S-" + UUID.randomUUID().toString().substring(0, 8);
 	private final List<String> createdUserIds = new ArrayList<>();
@@ -69,6 +74,7 @@ class AnswerSubmitConcurrencyTest {
 	@AfterEach
 	void cleanUp() {
 		for (String userId : createdUserIds) {
+			jdbcTemplate.update("delete from ai_usage_logs where answer_id in (select id from answers where user_id = ?)", userId);
 			jdbcTemplate.update("delete from answer_feedback_items where answer_id in (select id from answers where user_id = ?)", userId);
 			jdbcTemplate.update("delete from answers where user_id = ?", userId);
 			jdbcTemplate.update("delete from daily_question_assignments where user_id = ?", userId);
@@ -173,7 +179,8 @@ class AnswerSubmitConcurrencyTest {
 
 	@Test
 	void AI_분석이_실패해도_답변은_저장된_채_FAILED가_된다() throws Exception {
-		doThrow(new IllegalStateException("AI 호출 실패 시뮬레이션")).when(feedbackGenerator).generate(anyString());
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
+			.thenThrow(new AiFeedbackException("AI 호출 실패 시뮬레이션", new IllegalStateException(), null));
 		Setup setup = userWithTodayQuestion();
 
 		AnswerResponse response = answerService.submit(setup.user().getId(),
@@ -188,15 +195,19 @@ class AnswerSubmitConcurrencyTest {
 	}
 
 	@Test
-	void 분석이_아직_끝나지_않았으면_PENDING으로_남는다() throws Exception {
+	void AI_분석이_성공하면_제출_뒤_COMPLETED가_된다() throws Exception {
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenReturn(new FeedbackResult(
+			List.of(new FeedbackItem(Judgment.CORRECT, "독립된 메모리 공간", "정확합니다.")), new TokenUsage(800, 120)));
 		Setup setup = userWithTodayQuestion();
 
 		AnswerResponse response = answerService.submit(setup.user().getId(),
 			new AnswerRequest(setup.question().getId(), CONTENT));
 
-		// 가짜 생성기는 아무것도 하지 않으므로(= 아직 결과 없음) 상태가 바뀌지 않는다
-		Thread.sleep(500);
-		assertThat(answerRepository.findById(response.answerId()).orElseThrow().getFeedbackStatus())
-			.isEqualTo(FeedbackStatus.PENDING);
+		// 응답은 분석 결과와 무관하게 PENDING으로 즉시 나가고, 분석은 커밋 뒤 비동기로 끝난다
+		assertThat(response.feedbackStatus()).isEqualTo(FeedbackStatus.PENDING);
+		assertThat(waitForFeedbackStatus(response.answerId(), FeedbackStatus.COMPLETED)).isEqualTo(FeedbackStatus.COMPLETED);
+		Long items = jdbcTemplate.queryForObject(
+			"select count(*) from answer_feedback_items where answer_id = ?", Long.class, response.answerId());
+		assertThat(items).isEqualTo(1L);
 	}
 }
