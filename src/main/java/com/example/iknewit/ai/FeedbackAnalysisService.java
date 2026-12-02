@@ -1,0 +1,130 @@
+package com.example.iknewit.ai;
+
+import com.example.iknewit.answer.Answer;
+import com.example.iknewit.answer.AnswerFeedbackItem;
+import com.example.iknewit.answer.AnswerFeedbackItemRepository;
+import com.example.iknewit.answer.AnswerRepository;
+import com.example.iknewit.answer.FeedbackStatus;
+import com.example.iknewit.question.Question;
+import com.example.iknewit.question.QuestionRepository;
+import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 저장된 답변 1건의 AI 피드백을 만든다.
+ * - AI 호출은 DB 트랜잭션(커넥션) 밖에서 한다. 호출이 느려도 DB 연결을 붙잡지 않는다
+ * - 결과 저장(피드백 항목, 사용량 로그, 상태 변경)은 한 트랜잭션이라 "항목은 없는데 COMPLETED" 같은 상태가 생기지 않는다
+ * - 호출·응답 형식 오류는 FAILED로 남기고 답변은 그대로 둔다. 응답을 못 쓰더라도 토큰을 썼다면 사용량은 기록한다
+ * 비동기 실행은 이 클래스가 아니라 호출하는 {@link FeedbackAnalyzer}(커밋 후 @Async 리스너)가 맡는다.
+ */
+@Service
+public class FeedbackAnalysisService {
+
+	private static final Logger log = LoggerFactory.getLogger(FeedbackAnalysisService.class);
+
+	private final AnswerRepository answerRepository;
+	private final QuestionRepository questionRepository;
+	private final AnswerFeedbackItemRepository feedbackItemRepository;
+	private final AiUsageLogRepository usageLogRepository;
+	private final AiFeedbackService aiFeedbackService;
+	private final AiCostCalculator costCalculator;
+	private final TransactionTemplate transactionTemplate;
+
+	public FeedbackAnalysisService(AnswerRepository answerRepository, QuestionRepository questionRepository,
+		AnswerFeedbackItemRepository feedbackItemRepository, AiUsageLogRepository usageLogRepository,
+		AiFeedbackService aiFeedbackService, AiCostCalculator costCalculator,
+		PlatformTransactionManager transactionManager) {
+		this.answerRepository = answerRepository;
+		this.questionRepository = questionRepository;
+		this.feedbackItemRepository = feedbackItemRepository;
+		this.usageLogRepository = usageLogRepository;
+		this.aiFeedbackService = aiFeedbackService;
+		this.costCalculator = costCalculator;
+		this.transactionTemplate = new TransactionTemplate(transactionManager);
+	}
+
+	public void analyze(String answerId) {
+		Optional<Answer> found = answerRepository.findByIdAndDeletedAtIsNull(answerId);
+		if (found.isEmpty()) {
+			log.warn("피드백 분석 대상 답변이 없습니다: answerId={}", answerId);
+			return;
+		}
+		Answer answer = found.get();
+		// 이미 처리된 답변(COMPLETED·FAILED)을 다시 분석하지 않는다
+		if (answer.getFeedbackStatus() != FeedbackStatus.PENDING) {
+			return;
+		}
+		Optional<Question> question = questionRepository.findById(answer.getQuestionId());
+		if (question.isEmpty()) {
+			log.error("피드백 분석에 쓸 질문이 없습니다: answerId={}", answerId);
+			recordFailure(answerId, null);
+			return;
+		}
+
+		FeedbackResult result;
+		try {
+			result = aiFeedbackService.analyze(question.get().getContent(),
+				question.get().getEvaluationCriteria(), answer.getContent());
+		} catch (AiFeedbackException e) {
+			// 답변 원문·AI 응답·키가 로그에 남지 않도록 고정 문구와 원인 예외의 클래스 이름만 기록한다
+			// (예: 인증 오류, 모델 없음, 시간 초과를 클래스 이름으로 구분할 수 있다)
+			log.warn("AI 피드백 생성 실패: answerId={}, reason={}, cause={}", answerId, e.getMessage(), causeChain(e));
+			recordFailure(answerId, e.getUsage());
+			return;
+		}
+		recordSuccess(answerId, result);
+	}
+
+	// 원인 예외를 클래스 이름으로만 이어 붙인다 (메시지는 요청·응답 내용을 담을 수 있어 쓰지 않는다). 순환 방지를 위해 최대 5단계
+	static String causeChain(Throwable error) {
+		StringBuilder chain = new StringBuilder();
+		Throwable current = error.getCause();
+		for (int depth = 0; current != null && depth < 5; depth++) {
+			chain.append(chain.isEmpty() ? "" : " <- ").append(current.getClass().getSimpleName());
+			current = current.getCause();
+		}
+		return chain.isEmpty() ? "없음" : chain.toString();
+	}
+
+	// 피드백 항목 + 사용량 로그 + COMPLETED를 한 트랜잭션으로. 항목은 AI가 돌려준 순서대로 저장한다
+	private void recordSuccess(String answerId, FeedbackResult result) {
+		transactionTemplate.executeWithoutResult(status -> {
+			Answer answerRef = answerRepository.getReferenceById(answerId);
+			for (FeedbackItem item : result.items()) {
+				feedbackItemRepository.save(AnswerFeedbackItem.builder()
+					.answer(answerRef)
+					.judgment(item.judgment())
+					.targetText(item.targetText())
+					.reason(item.reason())
+					.build());
+			}
+			saveUsage(answerId, result.usage());
+			answerRepository.updateFeedbackStatus(answerId, FeedbackStatus.COMPLETED);
+		});
+	}
+
+	// 실패해도 토큰을 썼다면(응답 형식 오류 등) 사용량은 남긴다. 호출 자체가 실패했으면 usage가 null이라 남기지 않는다
+	private void recordFailure(String answerId, TokenUsage usage) {
+		transactionTemplate.executeWithoutResult(status -> {
+			saveUsage(answerId, usage);
+			answerRepository.updateFeedbackStatus(answerId, FeedbackStatus.FAILED);
+		});
+	}
+
+	private void saveUsage(String answerId, TokenUsage usage) {
+		if (usage == null) {
+			return;
+		}
+		usageLogRepository.save(AiUsageLog.builder()
+			.answerId(answerId)
+			.feature(AiFeature.FEEDBACK)
+			.promptTokens(usage.promptTokens())
+			.completionTokens(usage.completionTokens())
+			.estimatedCostUsd(costCalculator.estimate(usage))
+			.build());
+	}
+}

@@ -1,6 +1,7 @@
 package com.example.iknewit.answer;
 
 import java.time.LocalDate;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -8,6 +9,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 public interface AnswerRepository extends JpaRepository<Answer, String> {
+
+	Optional<Answer> findByIdAndDeletedAtIsNull(String id);
 
 	// 오늘(사용자 타임존 기준) 이미 답변했는지. soft delete된 답변은 하루 1회 제한(부분 UNIQUE 인덱스)에서도 빠진다
 	boolean existsByUserIdAndAnsweredDateAndDeletedAtIsNull(String userId, LocalDate answeredDate);
