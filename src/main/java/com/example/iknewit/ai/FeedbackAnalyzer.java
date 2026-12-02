@@ -46,7 +46,8 @@ public class FeedbackAnalyzer {
 
 	private void markFailed(String answerId) {
 		try {
-			answerRepository.updateFeedbackStatus(answerId, FeedbackStatus.FAILED);
+			// PENDING일 때만 FAILED로 바꾼다. 다른 작업이 이미 결과를 남겼다면(COMPLETED 등) 덮어쓰지 않는다
+			answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
 		} catch (RuntimeException e) {
 			log.error("피드백 실패 상태 저장 실패: answerId={}, error={}", answerId, e.getClass().getSimpleName());
 		}

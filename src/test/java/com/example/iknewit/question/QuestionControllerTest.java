@@ -5,6 +5,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.example.iknewit.answer.Answer;
+import com.example.iknewit.answer.AnswerRepository;
+import com.example.iknewit.answer.FeedbackStatus;
 import com.example.iknewit.auth.jwt.JwtProvider;
 import com.example.iknewit.common.LevelType;
 import com.example.iknewit.user.AuthProvider;
@@ -44,6 +47,8 @@ class QuestionControllerTest {
 	QuestionRepository questionRepository;
 	@Autowired
 	DailyQuestionAssignmentRepository assignmentRepository;
+	@Autowired
+	AnswerRepository answerRepository;
 	@Autowired
 	JwtProvider jwtProvider;
 
@@ -139,6 +144,81 @@ class QuestionControllerTest {
 			.andExpect(jsonPath("$.assignedDate").value(LocalDate.now(ZoneId.of("Asia/Seoul")).toString()));
 		String body = result.getResponse().getContentAsString();
 		assertThat(body).doesNotContain("evaluationCriteria", "mustInclude", "정답 키워드", "createdAt");
+	}
+
+	private Answer saveAnswer(User user, Question question, LocalDate date) {
+		return answerRepository.saveAndFlush(Answer.builder()
+			.userId(user.getId()).questionId(question.getId()).content("프로세스는 독립된 메모리 공간을 가진다")
+			.answeredDate(date).build());
+	}
+
+	private org.springframework.test.web.servlet.ResultActions todayJson(User user) throws Exception {
+		return mockMvc.perform(get("/questions/today")
+			.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtProvider.createAccessToken(user.getId())));
+	}
+
+	@Test
+	void 오늘_답변하기_전에는_answered가_false이고_답변_정보는_비어_있다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		saveQuestion(LevelType.BEGINNER);
+
+		todayJson(user)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.answered").value(false))
+			.andExpect(jsonPath("$.answerId").isEmpty())
+			.andExpect(jsonPath("$.feedbackStatus").isEmpty());
+	}
+
+	@Test
+	void 오늘_답변하면_answered_answerId_feedbackStatus가_채워진다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		Question question = saveQuestion(LevelType.BEGINNER);
+		String today = LocalDate.now(ZoneId.of("Asia/Seoul")).toString();
+		assign(user, question, LocalDate.parse(today));
+		Answer answer = saveAnswer(user, question, LocalDate.parse(today));
+
+		todayJson(user)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(question.getId()))
+			.andExpect(jsonPath("$.answered").value(true))
+			.andExpect(jsonPath("$.answerId").value(answer.getId()))
+			.andExpect(jsonPath("$.feedbackStatus").value("PENDING"));
+	}
+
+	@Test
+	void feedbackStatus는_피드백_상태_변화를_그대로_반영한다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		Question question = saveQuestion(LevelType.BEGINNER);
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		assign(user, question, today);
+		Answer answer = saveAnswer(user, question, today);
+
+		answerRepository.transitionFeedbackStatus(answer.getId(), FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
+		todayJson(user).andExpect(jsonPath("$.feedbackStatus").value("COMPLETED"));
+
+		answerRepository.transitionFeedbackStatus(answer.getId(), FeedbackStatus.COMPLETED, FeedbackStatus.FAILED);
+		todayJson(user).andExpect(jsonPath("$.feedbackStatus").value("FAILED"));
+	}
+
+	@Test
+	void 어제_답변이나_삭제된_답변이나_다른_사용자의_답변은_오늘_답변으로_세지_않는다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		User other = onboardedUser(LevelType.BEGINNER);
+		Question question = saveQuestion(LevelType.BEGINNER);
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		assign(user, question, today);
+		// 어제 답변, 남의 오늘 답변
+		saveAnswer(user, question, today.minusDays(1));
+		saveAnswer(other, question, today);
+
+		todayJson(user).andExpect(jsonPath("$.answered").value(false)).andExpect(jsonPath("$.answerId").isEmpty());
+
+		// 오늘 답변이 있어도 삭제되면 답변하지 않은 것이다(다시 제출할 수 있다)
+		Answer mine = saveAnswer(user, question, today);
+		todayJson(user).andExpect(jsonPath("$.answered").value(true));
+		mine.softDelete();
+		answerRepository.saveAndFlush(mine);
+		todayJson(user).andExpect(jsonPath("$.answered").value(false)).andExpect(jsonPath("$.answerId").isEmpty());
 	}
 
 	@Test
