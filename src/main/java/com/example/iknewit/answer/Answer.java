@@ -58,6 +58,11 @@ public class Answer extends BaseSoftDeleteEntity {
 	@Column(name = "feedback_retry_count", nullable = false)
 	private int feedbackRetryCount;
 
+	// AI 피드백 분석을 마지막으로 요청한 시각. 제출 때 정해지고, 재시도를 선점할 때(claimFeedbackRetry) 갱신된다.
+	// PENDING이 오래 이어진 답변을 찾는 기준이다(StaleFeedbackRecoveryScheduler)
+	@Column(name = "feedback_requested_at", nullable = false)
+	private Instant feedbackRequestedAt;
+
 	// 피드백 최초 확인 시각 (이탈 시 자동 완료 처리 기준)
 	@Column(name = "feedback_viewed_at")
 	private Instant feedbackViewedAt;
@@ -74,5 +79,6 @@ public class Answer extends BaseSoftDeleteEntity {
 		this.answeredDate = answeredDate;
 		this.status = AnswerStatus.SUBMITTED;
 		this.feedbackStatus = FeedbackStatus.PENDING;
+		this.feedbackRequestedAt = Instant.now();
 	}
 }

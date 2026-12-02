@@ -63,7 +63,7 @@ public class AnswerFeedbackService {
 		requireActiveUser(userId);
 		findOwned(userId, answerId);
 		int claimed = answerRepository.claimFeedbackRetry(answerId, userId,
-			FeedbackStatus.FAILED, FeedbackStatus.PENDING, MAX_RETRIES);
+			FeedbackStatus.FAILED, FeedbackStatus.PENDING, MAX_RETRIES, Instant.now());
 		// 선점 UPDATE가 영속성 컨텍스트를 비우므로 아래 조회는 DB의 최신 값이다
 		Answer current = findOwned(userId, answerId);
 		if (claimed == 0) {
