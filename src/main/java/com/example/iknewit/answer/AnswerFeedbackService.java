@@ -43,7 +43,8 @@ public class AnswerFeedbackService {
 		List<FeedbackResponse.Item> items = List.of();
 		if (answer.getFeedbackStatus() == FeedbackStatus.COMPLETED) {
 			items = feedbackItemRepository.findByAnswerIdOrderByIdAsc(answerId).stream()
-				.map(item -> new FeedbackResponse.Item(item.getJudgment(), item.getTargetText(), item.getReason()))
+				.map(item -> new FeedbackResponse.Item(item.getId(), item.getJudgment(), item.getTargetText(),
+					item.getReason()))
 				.toList();
 		}
 		FeedbackResponse response = toResponse(answer, items);
@@ -97,7 +98,7 @@ public class AnswerFeedbackService {
 
 	private FeedbackResponse toResponse(Answer answer, List<FeedbackResponse.Item> items) {
 		int remaining = Math.max(0, MAX_RETRIES - answer.getFeedbackRetryCount());
-		return new FeedbackResponse(answer.getId(), answer.getFeedbackStatus(), remaining,
+		return new FeedbackResponse(answer.getId(), answer.getFeedbackStatus(), answer.getContent(), remaining,
 			answer.getStatus() == AnswerStatus.COMPLETED, items);
 	}
 }
