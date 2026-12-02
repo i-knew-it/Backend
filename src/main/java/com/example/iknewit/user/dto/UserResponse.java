@@ -10,11 +10,12 @@ public record UserResponse(
 	String nickname,
 	AuthProvider provider,
 	boolean onboardingCompleted,
-	String timezone
+	String timezone,
+	StreakResponse streak
 ) {
 
-	public static UserResponse from(User user) {
+	public static UserResponse from(User user, StreakResponse streak) {
 		return new UserResponse(user.getId(), user.getEmail(), user.getNickname(), user.getProvider(),
-			user.isOnboardingCompleted(), user.getTimezone());
+			user.isOnboardingCompleted(), user.getTimezone(), streak);
 	}
 }

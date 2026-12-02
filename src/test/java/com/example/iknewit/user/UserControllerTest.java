@@ -63,6 +63,72 @@ class UserControllerTest {
 			.andExpect(jsonPath("$.timezone").value("Asia/Seoul"));
 	}
 
+	@Autowired
+	UserStreakRepository streakRepository;
+	@Autowired
+	org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+	@Autowired
+	jakarta.persistence.EntityManager entityManager;
+
+	// 스트릭 행을 지정한 값으로 만든다 (온보딩이 만드는 행과 같다)
+	private void saveStreak(User user, int current, int longest, java.time.LocalDate last) {
+		streakRepository.saveAndFlush(UserStreak.builder().userId(user.getId()).build());
+		jdbcTemplate.update("update user_streaks set current_streak = ?, longest_streak = ?, last_learned_date = ? where user_id = ?",
+			current, longest, last == null ? null : java.sql.Date.valueOf(last), user.getId());
+		entityManager.clear();
+	}
+
+	private java.time.LocalDate today() {
+		return java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+	}
+
+	@Test
+	void 스트릭_행이_없으면_모두_0으로_내려간다() throws Exception {
+		User user = saveEmailUser("스트릭없음");
+
+		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(user)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.streak.current").value(0))
+			.andExpect(jsonPath("$.streak.longest").value(0))
+			.andExpect(jsonPath("$.streak.learnedToday").value(false));
+	}
+
+	@Test
+	void 오늘_학습했으면_연속과_learnedToday가_보인다() throws Exception {
+		User user = saveEmailUser("오늘학습");
+		saveStreak(user, 4, 6, today());
+
+		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(user)))
+			.andExpect(jsonPath("$.streak.current").value(4))
+			.andExpect(jsonPath("$.streak.longest").value(6))
+			.andExpect(jsonPath("$.streak.learnedToday").value(true));
+	}
+
+	@Test
+	void 어제까지_학습했으면_연속은_유지되고_learnedToday는_false다() throws Exception {
+		User user = saveEmailUser("어제학습");
+		saveStreak(user, 5, 5, today().minusDays(1));
+
+		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(user)))
+			.andExpect(jsonPath("$.streak.current").value(5))
+			.andExpect(jsonPath("$.streak.longest").value(5))
+			.andExpect(jsonPath("$.streak.learnedToday").value(false));
+	}
+
+	@Test
+	void 하루_넘게_쉬었으면_현재_연속은_0으로_보이고_최장_기록은_남는다() throws Exception {
+		User user = saveEmailUser("쉬었음");
+		saveStreak(user, 5, 7, today().minusDays(2));
+
+		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(user)))
+			.andExpect(jsonPath("$.streak.current").value(0))
+			.andExpect(jsonPath("$.streak.longest").value(7))
+			.andExpect(jsonPath("$.streak.learnedToday").value(false));
+		// 보여 줄 때만 0으로 보고 저장된 값은 그대로다
+		assertThat(jdbcTemplate.queryForObject("select current_streak from user_streaks where user_id = ?", Integer.class, user.getId()))
+			.isEqualTo(5);
+	}
+
 	@Test
 	void 내부_값은_응답에_노출하지_않는다() throws Exception {
 		User user = saveEmailUser("홍길동");

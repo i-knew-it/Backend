@@ -27,6 +27,8 @@ public enum ErrorCode {
 	// 피드백 재시도: 상태가 FAILED가 아닌 경우와 횟수를 모두 쓴 경우를 구분한다(프론트가 버튼과 안내를 다르게 보여준다)
 	FEEDBACK_NOT_RETRYABLE(HttpStatus.CONFLICT, "지금은 피드백을 다시 시도할 수 없습니다."),
 	FEEDBACK_RETRY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "피드백 재시도 횟수를 모두 사용했습니다."),
+	// 학습 완료: AI 피드백을 받은 뒤에만 완료할 수 있다
+	FEEDBACK_NOT_READY(HttpStatus.CONFLICT, "피드백이 아직 준비되지 않아 학습을 완료할 수 없습니다."),
 	// 소셜 로그인 (프론트로 리다이렉트할 때 error 쿼리 값으로 사용)
 	EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "인증되지 않은 이메일 계정은 사용할 수 없습니다."),
 	OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했습니다. 다시 시도해주세요.");
