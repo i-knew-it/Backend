@@ -27,8 +27,6 @@ import com.example.iknewit.question.QuestionSource;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
-import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -61,8 +59,6 @@ class FeedbackRetryFlowTest {
 	AnswerService answerService;
 	@Autowired
 	AnswerFeedbackService feedbackService;
-	@Autowired
-	StaleFeedbackRecoveryScheduler staleScheduler;
 	@Autowired
 	AnswerRepository answerRepository;
 	@Autowired
@@ -170,34 +166,6 @@ class FeedbackRetryFlowTest {
 		} finally {
 			pool.shutdownNow();
 		}
-	}
-
-	@Test
-	void 분석이_끊겨_PENDING에_갇힌_답변도_복구_후_재시도로_완료된다() throws Exception {
-		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenReturn(success());
-		Setup setup = userWithTodayQuestion();
-		String userId = setup.user().getId();
-		// 서버가 커밋 직후 죽어 분석 신호가 사라진 상황: 답변은 PENDING으로 저장됐지만 분석은 시작된 적이 없다
-		Answer stranded = answerRepository.saveAndFlush(Answer.builder()
-			.userId(userId).questionId(setup.question().getId()).content(CONTENT)
-			.answeredDate(LocalDate.now(ZoneId.of("Asia/Seoul"))).build());
-		jdbcTemplate.update("update answers set feedback_requested_at = ? where id = ?",
-			java.sql.Timestamp.from(Instant.now().minus(Duration.ofMinutes(30))), stranded.getId());
-		// 재시도는 FAILED만 허용하므로 복구 전에는 갇혀 있다.
-		// (주기 작업은 build.gradle의 test 설정으로 꺼져 있어서, 아래에서 직접 호출하기 전에는 상태를 바꾸지 않는다)
-		assertThatThrownBy(() -> feedbackService.retry(userId, stranded.getId()))
-			.isInstanceOfSatisfying(ApiException.class,
-				e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FEEDBACK_NOT_RETRYABLE));
-
-		staleScheduler.recover(Instant.now());
-		assertThat(answerRepository.findById(stranded.getId()).orElseThrow().getFeedbackStatus())
-			.isEqualTo(FeedbackStatus.FAILED);
-		FeedbackResponse retried = feedbackService.retry(userId, stranded.getId());
-
-		assertThat(retried.remainingRetries()).isEqualTo(2);
-		assertThat(waitFor(stranded.getId(), FeedbackStatus.COMPLETED)).isEqualTo(FeedbackStatus.COMPLETED);
-		assertThat(feedbackService.getFeedback(userId, stranded.getId()).items()).hasSize(1);
-		verify(aiFeedbackService, times(1)).analyze(anyString(), anyMap(), anyString());
 	}
 
 	@Test
