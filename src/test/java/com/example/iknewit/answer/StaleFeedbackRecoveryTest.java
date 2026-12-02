@@ -172,6 +172,12 @@ class StaleFeedbackRecoveryTest {
 	}
 
 	@Test
+	void 테스트_환경에서는_복구_주기_작업이_사실상_꺼져_있다() {
+		// build.gradle의 test 설정이 준 값. 이 값이 사라지면 캐시된 컨텍스트의 스케줄러가 테스트 도중 DB를 바꿔 테스트가 흔들린다
+		assertThat(environment.getProperty("ai.feedback.stale-check-interval")).isEqualTo("PT24H");
+	}
+
+	@Test
 	void 기준_시간은_설정값이고_양수여야_한다() {
 		assertThat(environment.getProperty("ai.feedback.stale-pending-timeout")).isEqualTo("10m");
 		assertThatThrownBy(() -> new StaleFeedbackRecoveryScheduler(answerRepository, Duration.ZERO))

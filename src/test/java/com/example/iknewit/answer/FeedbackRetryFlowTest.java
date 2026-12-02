@@ -183,12 +183,12 @@ class FeedbackRetryFlowTest {
 			.answeredDate(LocalDate.now(ZoneId.of("Asia/Seoul"))).build());
 		jdbcTemplate.update("update answers set feedback_requested_at = ? where id = ?",
 			java.sql.Timestamp.from(Instant.now().minus(Duration.ofMinutes(30))), stranded.getId());
-		// 재시도는 FAILED만 허용하므로 복구 전에는 갇혀 있다
+		// 재시도는 FAILED만 허용하므로 복구 전에는 갇혀 있다.
+		// (주기 작업은 build.gradle의 test 설정으로 꺼져 있어서, 아래에서 직접 호출하기 전에는 상태를 바꾸지 않는다)
 		assertThatThrownBy(() -> feedbackService.retry(userId, stranded.getId()))
 			.isInstanceOfSatisfying(ApiException.class,
 				e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FEEDBACK_NOT_RETRYABLE));
 
-		// 실제 스케줄러가 같은 시점에 먼저 돌 수도 있으므로 복구 건수가 아니라 결과 상태만 확인한다
 		staleScheduler.recover(Instant.now());
 		assertThat(answerRepository.findById(stranded.getId()).orElseThrow().getFeedbackStatus())
 			.isEqualTo(FeedbackStatus.FAILED);
