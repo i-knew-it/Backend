@@ -2,6 +2,7 @@ package com.example.iknewit.answer;
 
 import com.example.iknewit.answer.dto.AnswerRequest;
 import com.example.iknewit.answer.dto.AnswerResponse;
+import com.example.iknewit.answer.dto.CompleteResponse;
 import com.example.iknewit.answer.dto.FeedbackResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -17,17 +18,20 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "답변", description = "답변 제출 · AI 피드백")
+@Tag(name = "답변", description = "답변 제출 · AI 피드백 · 학습 완료")
 @RestController
 @RequestMapping("/answers")
 public class AnswerController {
 
 	private final AnswerService answerService;
 	private final AnswerFeedbackService feedbackService;
+	private final AnswerCompletionService completionService;
 
-	public AnswerController(AnswerService answerService, AnswerFeedbackService feedbackService) {
+	public AnswerController(AnswerService answerService, AnswerFeedbackService feedbackService,
+		AnswerCompletionService completionService) {
 		this.answerService = answerService;
 		this.feedbackService = feedbackService;
+		this.completionService = completionService;
 	}
 
 	@Operation(summary = "답변 제출",
@@ -64,5 +68,17 @@ public class AnswerController {
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public FeedbackResponse retryFeedback(@AuthenticationPrincipal String userId, @PathVariable String answerId) {
 		return feedbackService.retry(userId, answerId);
+	}
+
+	@Operation(summary = "학습 완료",
+		description = "AI 피드백을 확인한 답변의 학습을 완료하고 연속 학습(스트릭)에 반영합니다. 피드백이 COMPLETED인 답변만 완료할 수 있습니다. "
+			+ "이미 완료된 답변을 다시 요청해도 에러 없이 같은 응답을 돌려주고 스트릭은 그대로입니다. "
+			+ "스트릭은 완료한 시각이 아니라 답변일(사용자 타임존 기준)로 셉니다. 응답에 최신 스트릭이 함께 담깁니다.")
+	@ApiResponse(responseCode = "200", description = "학습 완료 (이미 완료된 답변이면 같은 응답)")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(내 답변이 아니거나 없는 답변)")
+	@ApiResponse(responseCode = "409", description = "FEEDBACK_NOT_READY(AI 피드백이 아직 COMPLETED가 아님)")
+	@PostMapping("/{answerId}/complete")
+	public CompleteResponse complete(@AuthenticationPrincipal String userId, @PathVariable String answerId) {
+		return completionService.complete(userId, answerId);
 	}
 }

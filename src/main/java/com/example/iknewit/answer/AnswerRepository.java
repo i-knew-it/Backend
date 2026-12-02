@@ -68,4 +68,14 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("update Answer a set a.feedbackViewedAt = :now where a.id = :id and a.feedbackViewedAt is null")
 	int markFeedbackViewed(@Param("id") String id, @Param("now") Instant now);
+
+	/**
+	 * 학습 상태(status)를 from일 때만 to로 바꾼다. 바뀐 행 수(1 또는 0)로 "내가 바꿨는지"를 알 수 있어서,
+	 * 학습 완료(스트릭 반영)가 같은 답변에 두 번 일어나지 않게 하는 용도다. 피드백 상태(feedback_status)와는 별개다.
+	 */
+	@Transactional
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update Answer a set a.status = :to where a.id = :id and a.status = :from")
+	int transitionLearningStatus(@Param("id") String id, @Param("from") AnswerStatus from,
+		@Param("to") AnswerStatus to);
 }

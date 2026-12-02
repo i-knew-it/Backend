@@ -2,7 +2,10 @@ package com.example.iknewit.user;
 
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.user.dto.StreakResponse;
 import com.example.iknewit.user.dto.UserResponse;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -10,9 +13,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class UserService {
 
 	private final UserRepository userRepository;
+	private final UserStreakRepository userStreakRepository;
 
-	public UserService(UserRepository userRepository) {
+	public UserService(UserRepository userRepository, UserStreakRepository userStreakRepository) {
 		this.userRepository = userRepository;
+		this.userStreakRepository = userStreakRepository;
 	}
 
 	@Transactional(readOnly = true)
@@ -21,6 +26,11 @@ public class UserService {
 		// 이 경우 인증이 유효하지 않은 것으로 보고 401을 준다
 		User user = userRepository.findByIdAndDeletedAtIsNull(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
-		return UserResponse.from(user);
+		// "오늘"은 서버(UTC) 날짜가 아니라 사용자의 타임존 기준 날짜다. 온보딩 전이라 스트릭 행이 없으면 0으로 본다
+		LocalDate today = LocalDate.now(ZoneId.of(user.getTimezone()));
+		StreakResponse streak = userStreakRepository.findByUserId(userId)
+			.map(found -> StreakResponse.of(found, today))
+			.orElse(StreakResponse.empty());
+		return UserResponse.from(user, streak);
 	}
 }

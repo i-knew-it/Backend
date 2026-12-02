@@ -46,4 +46,23 @@ public class UserStreak extends BaseTimeEntity {
 		this.currentStreak = 0;
 		this.longestStreak = 0;
 	}
+
+	/**
+	 * 학습한 날(답변일, 사용자 타임존 기준)을 반영한다.
+	 * - 마지막 학습일이 없거나 하루보다 더 지났으면 1부터 다시 시작, 마지막 학습일의 바로 다음 날이면 +1
+	 * - 이미 반영된 날(같은 날)이거나 마지막 학습일보다 이전 날이면 바꾸지 않는다(스트릭이 거꾸로 가거나 같은 날이 두 번 세지지 않게)
+	 * - 최장 기록(longest)은 현재 기록이 넘을 때 갱신한다
+	 */
+	public void recordLearning(LocalDate learnedDate) {
+		if (lastLearnedDate != null && !learnedDate.isAfter(lastLearnedDate)) {
+			return;
+		}
+		if (lastLearnedDate != null && learnedDate.equals(lastLearnedDate.plusDays(1))) {
+			currentStreak++;
+		} else {
+			currentStreak = 1;
+		}
+		longestStreak = Math.max(longestStreak, currentStreak);
+		lastLearnedDate = learnedDate;
+	}
 }

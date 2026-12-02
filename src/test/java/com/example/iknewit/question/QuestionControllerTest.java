@@ -186,6 +186,28 @@ class QuestionControllerTest {
 	}
 
 	@Test
+	void 학습을_완료했는지가_learningCompleted로_내려간다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		Question question = saveQuestion(LevelType.BEGINNER);
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		assign(user, question, today);
+
+		// 답변 전, 답변 후(학습은 아직)는 false
+		todayJson(user).andExpect(jsonPath("$.learningCompleted").value(false));
+		Answer answer = saveAnswer(user, question, today);
+		todayJson(user)
+			.andExpect(jsonPath("$.answered").value(true))
+			.andExpect(jsonPath("$.learningCompleted").value(false));
+
+		// 학습을 완료하면 true (새로고침해도 홈 카드가 "완료"로 보인다)
+		answerRepository.transitionLearningStatus(answer.getId(),
+			com.example.iknewit.answer.AnswerStatus.SUBMITTED, com.example.iknewit.answer.AnswerStatus.COMPLETED);
+		todayJson(user)
+			.andExpect(jsonPath("$.answered").value(true))
+			.andExpect(jsonPath("$.learningCompleted").value(true));
+	}
+
+	@Test
 	void feedbackStatus는_피드백_상태_변화를_그대로_반영한다() throws Exception {
 		User user = onboardedUser(LevelType.BEGINNER);
 		Question question = saveQuestion(LevelType.BEGINNER);
