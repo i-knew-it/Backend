@@ -242,7 +242,12 @@ GET    /admin/ai-usage
 
 - **라이브러리:** Spring AI (`spring-ai-starter-model-anthropic`, BOM 2.1.0)
 - **모델:** `claude-haiku-5-5` (Claude Haiku 3.5는 2026-02-19에 종료되어 사용 불가). 모델 ID와 단가는 `application.yaml`의 `ai.feedback`(`model`, `input-price-per-million-tokens`, `output-price-per-million-tokens`) 한곳에서만 관리하고, 모델을 바꿀 때 단가도 함께 바꾼다. 키는 환경변수 `ANTHROPIC_API_KEY`
-- **제공자 추상화:** `AiFeedbackService`(인터페이스) ← `ClaudeService`(현재 구현). 다른 제공자는 인터페이스를 구현해 빈으로 등록하면 교체된다
+- **제공자 추상화:** `AiFeedbackService`(인터페이스) ← `ClaudeService`(현재 구현). 소비자(`FeedbackAnalysisService`)는 인터페이스를 **타입으로** 주입받는다. 다른 제공자로 바꾸려면 구현만 추가해서는 안 되고(같은 타입 빈이 2개가 되어 앱이 `NoUniqueBeanDefinitionException`으로 기동에 실패한다) 아래 절차를 따른다
+  1. 새 구현 클래스가 `AiFeedbackService`를 구현한다
+  2. 둘 중 하나를 적용한다: `ClaudeService`의 `@Service`를 제거해 비활성화하거나, 새 구현에 `@Primary`를 붙여 우선 선택되게 한다
+  3. 다른 제공자의 Spring AI 스타터를 함께 쓰면 `ChatModel` 빈도 여러 개가 되어 `ClaudeService` 주입이 실패하므로, `ClaudeService`를 계속 쓴다면 `ChatModel`을 `@Qualifier`로 지정하고, 쓰지 않는다면 새 구현이 자기 클라이언트를 쓴다
+  4. 모델 ID·단가(`ai.feedback`)를 새 제공자 값으로 함께 바꾼다
+  (제공자를 설정 한 줄로 고르는 방식(`@ConditionalOnProperty`)은 두 번째 제공자가 실제로 필요해질 때 도입한다)
 - **분석 흐름:** 답변 커밋 후 `FeedbackAnalyzer`(`@Async`)가 `FeedbackAnalysisService.analyze(answerId)`를 호출 → AI 호출(DB 트랜잭션 밖) → 피드백 항목 + 사용량 로그 + `feedback_status=COMPLETED`를 한 트랜잭션으로 저장
 - **AI 호출·응답 형식 실패 → `feedback_status=FAILED`, 답변은 보존** (답변 저장/완료 처리에 영향 없음, 격리 필수)
 - **AI에 PII 미전달**: 질문·채점 기준·답변 텍스트만 전달, 이름·이메일 미포함. 답변 원문과 AI 응답은 로그에 남기지 않는다
