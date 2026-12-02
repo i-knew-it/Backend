@@ -46,7 +46,7 @@ public class FeedbackPromptBuilder {
 
 	public String userPrompt(String questionContent, Map<String, Object> evaluationCriteria, String answerContent) {
 		Map<String, Object> criteria = evaluationCriteria != null ? evaluationCriteria : Map.of();
-		String answer = ANSWER_TAG.matcher(answerContent).replaceAll("");
+		String answer = stripAnswerTags(answerContent);
 		return "[질문] " + questionContent + "\n"
 			+ "[채점 기준]\n"
 			+ "필수 포함: " + list(criteria.get("mustInclude")) + "\n"
@@ -54,6 +54,23 @@ public class FeedbackPromptBuilder {
 			+ "흔한 오류: " + list(criteria.get("commonMistakes")) + "\n"
 			+ "[사용자 답변]\n<answer>\n" + answer + "\n</answer>\n\n"
 			+ EXAMPLES;
+	}
+
+	/**
+	 * 답변 구분 태그를 지운다. 한 번만 지우면 "&lt;ans&lt;answer&gt;wer&gt;"처럼 조각을 겹쳐 쓴 입력에서 가운데를 지운 뒤
+	 * 양옆이 이어져 태그가 다시 만들어지므로, 더 이상 지워지는 것이 없을 때까지 반복한다.
+	 * 반복할 때마다 문자열이 짧아지므로 반드시 끝나고, 끝났을 때는 결과에 구분 태그가 남아 있지 않다.
+	 * 꺾쇠 전체를 바꾸지 않는 이유: 면접 답변의 코드(예: List&lt;String&gt;)를 망가뜨리지 않기 위해서다.
+	 */
+	static String stripAnswerTags(String text) {
+		String current = text;
+		while (true) {
+			String next = ANSWER_TAG.matcher(current).replaceAll("");
+			if (next.equals(current)) {
+				return next;
+			}
+			current = next;
+		}
 	}
 
 	// 채점 기준 항목(문자열 배열)을 한 줄로 이어 붙인다. 없으면 "없음"
