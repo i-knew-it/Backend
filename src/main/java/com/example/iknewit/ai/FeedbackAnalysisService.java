@@ -90,28 +90,38 @@ public class FeedbackAnalysisService {
 		return chain.isEmpty() ? "없음" : chain.toString();
 	}
 
-	// 피드백 항목 + 사용량 로그 + COMPLETED를 한 트랜잭션으로. 항목은 AI가 돌려준 순서대로 저장한다
+	/**
+	 * 피드백 항목 + 사용량 로그 + COMPLETED를 한 트랜잭션으로. 항목은 AI가 돌려준 순서대로 저장한다.
+	 * 상태를 PENDING → COMPLETED로 바꾸는 조건부 UPDATE를 먼저 해서 "내 결과로 확정할 수 있는지"를 가린다.
+	 * 이미 다른 작업이 결과를 남겼다면(0행) 내 항목은 버리고, AI를 호출해 토큰은 썼으므로 사용량만 기록한다.
+	 * UPDATE가 행을 잠그기 때문에 겹친 작업이 둘 다 항목을 저장하는 일은 없다.
+	 */
 	private void recordSuccess(String answerId, FeedbackResult result) {
 		transactionTemplate.executeWithoutResult(status -> {
-			Answer answerRef = answerRepository.getReferenceById(answerId);
-			for (FeedbackItem item : result.items()) {
-				feedbackItemRepository.save(AnswerFeedbackItem.builder()
-					.answer(answerRef)
-					.judgment(item.judgment())
-					.targetText(item.targetText())
-					.reason(item.reason())
-					.build());
+			int claimed = answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
+			if (claimed == 1) {
+				Answer answerRef = answerRepository.getReferenceById(answerId);
+				for (FeedbackItem item : result.items()) {
+					feedbackItemRepository.save(AnswerFeedbackItem.builder()
+						.answer(answerRef)
+						.judgment(item.judgment())
+						.targetText(item.targetText())
+						.reason(item.reason())
+						.build());
+				}
+			} else {
+				log.warn("피드백 결과를 버렸습니다(이미 다른 작업이 처리함): answerId={}", answerId);
 			}
 			saveUsage(answerId, result.usage());
-			answerRepository.updateFeedbackStatus(answerId, FeedbackStatus.COMPLETED);
 		});
 	}
 
-	// 실패해도 토큰을 썼다면(응답 형식 오류 등) 사용량은 남긴다. 호출 자체가 실패했으면 usage가 null이라 남기지 않는다
+	// 실패해도 토큰을 썼다면(응답 형식 오류 등) 사용량은 남긴다. 호출 자체가 실패했으면 usage가 null이라 남기지 않는다.
+	// 상태는 PENDING일 때만 FAILED로 바꾼다(다른 작업이 이미 남긴 결과를 덮어쓰지 않는다)
 	private void recordFailure(String answerId, TokenUsage usage) {
 		transactionTemplate.executeWithoutResult(status -> {
 			saveUsage(answerId, usage);
-			answerRepository.updateFeedbackStatus(answerId, FeedbackStatus.FAILED);
+			answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
 		});
 	}
 

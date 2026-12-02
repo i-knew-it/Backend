@@ -1,5 +1,7 @@
 package com.example.iknewit.question;
 
+import com.example.iknewit.answer.Answer;
+import com.example.iknewit.answer.AnswerRepository;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.question.dto.QuestionResponse;
@@ -28,13 +30,16 @@ public class QuestionService {
 	private final UserLevelRepository userLevelRepository;
 	private final QuestionRepository questionRepository;
 	private final DailyQuestionAssignmentRepository assignmentRepository;
+	private final AnswerRepository answerRepository;
 
 	public QuestionService(UserRepository userRepository, UserLevelRepository userLevelRepository,
-		QuestionRepository questionRepository, DailyQuestionAssignmentRepository assignmentRepository) {
+		QuestionRepository questionRepository, DailyQuestionAssignmentRepository assignmentRepository,
+		AnswerRepository answerRepository) {
 		this.userRepository = userRepository;
 		this.userLevelRepository = userLevelRepository;
 		this.questionRepository = questionRepository;
 		this.assignmentRepository = assignmentRepository;
+		this.answerRepository = answerRepository;
 	}
 
 	/**
@@ -55,7 +60,9 @@ public class QuestionService {
 			.orElseGet(() -> assignToday(userId, today));
 		Question question = questionRepository.findById(assignment.getQuestionId())
 			.orElseThrow(() -> new IllegalStateException("배정된 질문이 없습니다: " + assignment.getQuestionId()));
-		return QuestionResponse.of(question, assignment.getAssignedDate());
+		// 오늘(사용자 타임존 기준) 이미 답변했는지. 홈 화면이 "답변하러 가기"와 피드백 상태를 구분해서 보여주는 용도다
+		Answer todayAnswer = answerRepository.findByUserIdAndAnsweredDateAndDeletedAtIsNull(userId, today).orElse(null);
+		return QuestionResponse.of(question, assignment.getAssignedDate(), todayAnswer);
 	}
 
 	private DailyQuestionAssignment assignToday(String userId, LocalDate today) {

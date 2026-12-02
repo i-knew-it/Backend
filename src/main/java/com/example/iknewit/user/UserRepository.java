@@ -16,6 +16,9 @@ public interface UserRepository extends JpaRepository<User, String> {
 
 	Optional<User> findByIdAndDeletedAtIsNull(String id);
 
+	// 계정이 아직 활성인지만 확인할 때 (엔티티를 읽을 필요가 없는 경우)
+	boolean existsByIdAndDeletedAtIsNull(String id);
+
 	// 소셜 계정 조회 (provider + 제공자 측 사용자 ID)
 	Optional<User> findByProviderAndProviderIdAndDeletedAtIsNull(AuthProvider provider, String providerId);
 

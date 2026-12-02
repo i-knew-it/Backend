@@ -218,9 +218,9 @@ class FeedbackAnalysisServiceTest {
 	@Test
 	void 이미_처리된_답변은_다시_분석하지_않는다() {
 		Answer completed = savedAnswer();
-		answerRepository.updateFeedbackStatus(completed.getId(), FeedbackStatus.COMPLETED);
+		setStatus(completed, FeedbackStatus.COMPLETED);
 		Answer failed = savedAnswer();
-		answerRepository.updateFeedbackStatus(failed.getId(), FeedbackStatus.FAILED);
+		setStatus(failed, FeedbackStatus.FAILED);
 
 		service.analyze(completed.getId());
 		service.analyze(failed.getId());
@@ -228,6 +228,42 @@ class FeedbackAnalysisServiceTest {
 		verify(aiFeedbackService, never()).analyze(any(), any(), any());
 		assertThat(statusOf(completed)).isEqualTo(FeedbackStatus.COMPLETED);
 		assertThat(statusOf(failed)).isEqualTo(FeedbackStatus.FAILED);
+	}
+
+	private void setStatus(Answer answer, FeedbackStatus status) {
+		jdbcTemplate.update("update answers set feedback_status = ?::feedback_status where id = ?", status.name(), answer.getId());
+	}
+
+	@Test
+	void 분석하는_동안_다른_작업이_결과를_남겼다면_내_결과로_덮어쓰지_않고_사용량만_기록한다() {
+		Answer answer = savedAnswer();
+		// AI 호출 도중에 다른 작업이 이 답변을 FAILED로 확정한 상황(예: 재시도 경로와 겹침)
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			setStatus(answer, FeedbackStatus.FAILED);
+			return new FeedbackResult(List.of(new FeedbackItem(Judgment.CORRECT, "문장", "정확합니다.")),
+				new TokenUsage(1000, 500));
+		});
+
+		service.analyze(answer.getId());
+
+		// 상태는 다른 작업의 결과(FAILED)를 유지하고, 내 항목은 저장하지 않는다
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
+		assertThat(items(answer)).isEmpty();
+		// 그래도 AI를 호출해 토큰은 썼으므로 사용량은 남긴다
+		assertThat(usageLogs(answer)).hasSize(1);
+	}
+
+	@Test
+	void 실패_기록도_이미_다른_작업이_완료했다면_덮어쓰지_않는다() {
+		Answer answer = savedAnswer();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString())).thenAnswer(invocation -> {
+			setStatus(answer, FeedbackStatus.COMPLETED);
+			throw new AiFeedbackException("AI 호출에 실패했습니다.", new IllegalStateException(), null);
+		});
+
+		service.analyze(answer.getId());
+
+		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.COMPLETED);
 	}
 
 	@Test
