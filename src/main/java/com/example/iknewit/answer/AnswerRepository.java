@@ -38,25 +38,11 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1, "
-		+ "a.feedbackRequestedAt = :now "
+	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1 "
 		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null "
 		+ "and a.feedbackStatus = :from and a.feedbackRetryCount < :maxRetries")
 	int claimFeedbackRetry(@Param("id") String id, @Param("userId") String userId,
-		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to, @Param("maxRetries") int maxRetries,
-		@Param("now") Instant now);
-
-	/**
-	 * 분석 요청 시각이 cutoff보다 오래된 from(PENDING) 답변을 to(FAILED)로 바꾼다. 서버 재시작 등으로 분석이 끊겨
-	 * PENDING에 갇힌 답변을 사용자가 재시도할 수 있는 상태로 풀어 주는 용도다. 조건부 UPDATE라 그사이 분석이
-	 * 정상적으로 끝난 답변(COMPLETED/FAILED)은 건드리지 않고, 바꾼 행 수를 돌려준다.
-	 */
-	@Transactional
-	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.feedbackStatus = :to "
-		+ "where a.feedbackStatus = :from and a.feedbackRequestedAt < :cutoff and a.deletedAt is null")
-	int transitionStaleFeedbackStatus(@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to,
-		@Param("cutoff") Instant cutoff);
+		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to, @Param("maxRetries") int maxRetries);
 
 	/**
 	 * 피드백을 처음 확인한 시각을 기록한다. 이미 있으면 덮어쓰지 않는다(이탈 시 자동 완료 처리의 기준 시각).

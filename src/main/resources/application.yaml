@@ -99,11 +99,6 @@ ai:
     model: ${ANTHROPIC_MODEL:claude-haiku-5-5}
     # 응답(JSON) 최대 토큰. 판정 항목이 많아도 충분한 값
     max-tokens: 2048
-    # 분석 요청 뒤 이 시간이 지나도 PENDING이면 분석이 끊긴 것(서버 재시작 등)으로 보고 FAILED로 되돌려 재시도할 수 있게 한다.
-    # 정상 분석은 AI 호출 타임아웃(30초, 재시도 1회) 안에 끝나므로 그보다 충분히 길어야 한다
-    stale-pending-timeout: 10m
-    # 위 조건의 PENDING을 찾는 작업의 실행 주기 (ISO-8601). 갇힌 답변은 최대 timeout + 이 주기 안에 풀린다
-    stale-check-interval: PT1M
     # 모델 단가 (USD / 1M 토큰). Anthropic 가격표 기준 claude-haiku-5-5: 입력 0.10, 출력 0.50 (프롬프트 100K 토큰 이하)
     # ai_usage_logs.estimated_cost_usd 계산에 쓴다. 프롬프트가 100K를 넘는 일은 없으므로 상위 단가는 적용하지 않는다
     input-price-per-million-tokens: 0.10
