@@ -146,7 +146,7 @@ src/main/java/com/<패키지명>/
 ### Access Token
 - 저장: JS 메모리 (프론트)
 - 만료: **30분**
-- Refresh Token: HttpOnly Secure SameSite=Strict 쿠키(Path=/auth), 만료 **7일**. DB에는 SHA-256 해시만 저장
+- Refresh Token: HttpOnly Secure SameSite=Strict 쿠키(Path는 기본 `/auth`, 환경변수 `REFRESH_COOKIE_PATH`로 변경 — 프록시 배포는 `/api/auth`), 만료 **7일**. DB에는 SHA-256 해시만 저장. 쿠키 삭제(Max-Age=0)도 발급할 때와 같은 Path를 쓴다
 - **단일 디바이스 로그인**: 새 로그인(가입·이메일·소셜)이 성공하면 해당 사용자의 기존 Refresh Token을 모두 삭제한다. 이전 기기는 Access Token이 만료되어 갱신을 시도할 때(최대 30분 뒤) 로그아웃된다
 - **Rotation**: 갱신 때마다 Refresh Token 교체. 폐기된 토큰이 재사용되면 탈취로 보고 사용자 전체 토큰 삭제. 단, 교체 직후 10초 안의 재사용은 동시 요청(여러 탭 등)으로 보고 허용
 - 갱신 실패(TOKEN_EXPIRED/TOKEN_INVALID) 시 서버가 Refresh 쿠키를 만료(Max-Age=0)시킨다. 만료된 토큰 행은 매일 03:00(KST) 스케줄러가 삭제
@@ -273,13 +273,14 @@ GET    /admin/ai-usage
 | 오늘의 질문 | `GET /questions/today`. "오늘"은 사용자 타임존 기준 날짜이고 하루 고정(같은 날 몇 번을 호출해도 같은 질문). 사용자의 (분야, 수준)에 맞는 질문 중 최근 30일에 나오지 않은 것을 랜덤 선택하고, 소진되면 가장 오래전에 나온 질문을 다시 낸다. 응답에 채점 기준(`evaluation_criteria`)은 절대 포함하지 않는다 |
 | 답변 제출 | `POST /answers {questionId, content}` → 202 `{answerId, feedbackStatus}`. 응답 시점의 `feedbackStatus`는 항상 `PENDING`(`PENDING`/`COMPLETED`/`FAILED`). `content`는 500자 이하(초과 시 400 `VALIDATION_ERROR`). 순서: 공백 제외(`trim`) 10자 미만이면 400 `ANSWER_TOO_SHORT` → 오늘(사용자 타임존) 이미 답변했으면 409 `ALREADY_ANSWERED_TODAY` → 오늘 내게 배정된 질문이 아니면 403 `FORBIDDEN`(없는 질문·어제 질문·남의 질문 모두 같은 403). 저장되는 내용은 앞뒤 공백을 자른 값. AI 분석은 저장 커밋 후 비동기로 시작하며 실패해도 답변은 남고 `FAILED`가 된다 |
 | 쿠키 인증 | 프론트 요청에 `credentials: 'include'` 필요. SameSite=Strict라 프론트와 API는 같은 사이트(예: app.도메인, api.도메인)여야 함. CORS 허용 origin은 환경변수 `FRONTEND_URL` |
+| 운영 배포 방식(프록시) | 프론트(Vercel, `https://anunjul.vercel.app`)와 API가 다른 사이트라 Vercel이 `/api/...`를 EC2로 전달(rewrite)한다. 브라우저에는 같은 출처라 쿠키·CORS 문제가 없다. 서버는 `/api`가 떼어진 `/auth/...`로 받고, 쿠키 Path는 브라우저가 보는 경로여야 하므로 `REFRESH_COOKIE_PATH=/api/auth`. Google 콜백은 서버가 보는 주소와 브라우저가 보는 주소가 달라 자동 계산이 틀어지므로 `GOOGLE_REDIRECT_URI=https://anunjul.vercel.app/api/auth/oauth2/callback/google`를 직접 지정하고, 같은 주소를 Google Cloud Console의 "승인된 리디렉션 URI"에 등록한다. 로컬(프론트가 API를 직접 호출)은 환경변수 없이 기본값(`/auth`, 자동 계산)으로 동작 |
 
 ---
 
 ## 보안 규칙
 
 - 비밀번호: bcrypt 해시 저장
-- 무차별 대입 방어: 같은 이메일+IP 로그인 5회 연속 실패 시 15분 차단, IP당 분당 20회 제한(로그인·가입 합산). 서버 메모리 기반이라 재시작 시 초기화되고 서버를 여러 대로 늘리면 Redis 등으로 교체 필요. Nginx 뒤에서는 실제 클라이언트 IP를 받도록 `server.forward-headers-strategy` 설정 필요
+- 무차별 대입 방어: 같은 이메일+IP 로그인 5회 연속 실패 시 15분 차단, IP당 분당 20회 제한(로그인·가입 합산). 서버 메모리 기반이라 재시작 시 초기화되고 서버를 여러 대로 늘리면 Redis 등으로 교체 필요. 프록시(Nginx, Vercel rewrite 등) 뒤에서는 서버가 보는 IP가 프록시 IP라 모든 사용자가 한 IP로 묶여 같이 차단되므로, 실제 클라이언트 IP를 받도록 환경변수 `FORWARD_HEADERS_STRATEGY`(`framework` 또는 `native`)로 `server.forward-headers-strategy`를 켜야 한다. 기본값은 꺼짐(`none`)이다 — 신뢰하는 프록시 없이 켜면 `X-Forwarded-For`를 위조해 이 제한을 피할 수 있으므로 배포 구성(HTTPS, Nginx 유무)이 정해진 뒤에 켠다. Vercel이 이 헤더에 실제 IP를 넣어 주는지는 배포 후 확인이 필요하다
 - 로그인 실패 응답은 이메일 존재 여부와 무관하게 동일(INVALID_CREDENTIALS)
 - 비밀번호 재설정: 토큰은 SHA-256 해시만 저장하고 1회용·30분이며, 새로 요청하면 이전 링크는 무효. 요청 응답과 횟수 제한(같은 이메일 1시간 3회)은 가입 여부와 무관하게 동일해야 한다. 재설정에 성공하면 해당 사용자의 모든 Refresh Token을 삭제한다. 메일은 SMTP(로컬 Mailpit, 운영 AWS SES SMTP)로 트랜잭션 커밋 후 비동기 발송하며, 로그에 이메일·토큰을 남기지 않는다
 - 소셜 로그인은 이메일이 인증된(email_verified) 계정만 허용하고, 같은 이메일의 일반 계정과 자동 연동하지 않는다

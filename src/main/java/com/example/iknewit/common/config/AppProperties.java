@@ -14,7 +14,10 @@ public record AppProperties(
 	// 비밀번호 재설정 메일 링크: {frontend}{경로}?token=...
 	@DefaultValue("/reset-password") String passwordResetPath,
 	// 메일 발신 주소 (운영에서는 SES에서 인증된 주소여야 함)
-	@DefaultValue("no-reply@anunjul.app") String mailFrom
+	@DefaultValue("no-reply@anunjul.app") String mailFrom,
+	// Refresh Token 쿠키의 Path. 브라우저가 보는 경로와 같아야 쿠키가 전송된다.
+	// 프론트가 /api/... 로 API를 프록시하면(예: Vercel rewrite) 브라우저에서는 /api/auth 이므로 그 값으로 바꾼다
+	@DefaultValue("/auth") String refreshCookiePath
 ) {
 
 	// 끝의 슬래시는 CORS 정확 일치 비교와 URL 조합을 깨뜨리므로 제거

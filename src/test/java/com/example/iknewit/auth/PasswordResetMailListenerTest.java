@@ -19,7 +19,7 @@ class PasswordResetMailListenerTest {
 	private final JavaMailSender mailSender = mock(JavaMailSender.class);
 	// 프론트 주소 끝의 슬래시는 링크에 중복 슬래시가 생기지 않게 정규화된다
 	private final AppProperties properties = new AppProperties(
-		"http://localhost:3000/", "/auth/callback", "/login", "/reset-password", "no-reply@example.com");
+		"http://localhost:3000/", "/auth/callback", "/login", "/reset-password", "no-reply@example.com", "/auth");
 	private final PasswordResetMailListener listener = new PasswordResetMailListener(mailSender, properties);
 
 	@Test
