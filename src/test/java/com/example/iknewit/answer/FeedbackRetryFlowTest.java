@@ -244,7 +244,9 @@ class FeedbackRetryFlowTest {
 			if (calls.incrementAndGet() == 1) {
 				aStarted.countDown();
 				releaseA.await(10, TimeUnit.SECONDS);
-				throw callFailure();
+				// 토큰 사용량을 담은 실패: A의 실패 처리가 사용량 로그를 저장하게 해서, 그 로그를 보고 A의 처리가
+				// 끝났음을 알 수 있게 한다(사용량 저장과 상태 전이 시도는 같은 트랜잭션이라 로그가 보이면 커밋까지 끝난 것)
+				throw new AiFeedbackException("AI 응답 형식 오류 시뮬레이션", new IllegalStateException(), new TokenUsage(100, 50));
 			}
 			bStarted.countDown();
 			releaseB.await(10, TimeUnit.SECONDS);
@@ -258,9 +260,14 @@ class FeedbackRetryFlowTest {
 		feedbackService.retry(userId, submitted.answerId());
 		assertThat(bStarted.await(10, TimeUnit.SECONDS)).as("B 분석 시작").isTrue();
 
-		// B가 도는 중에 A가 실패한다: 답변이 FAILED로 보이면 안 된다
+		// B가 도는 중에 A가 실패한다: 답변이 FAILED로 보이면 안 된다.
+		// 시간을 재서 기다리지 않고, A의 실패 처리가 끝났다는 신호(A의 사용량 로그 커밋)를 기다린 뒤에 상태를 확인한다.
+		// 그래야 A의 처리가 끝나기 전에 확인해서 버그를 놓치는 일이 없다. 이 확인이 끝난 뒤에만 B를 푼다
 		releaseA.countDown();
-		Thread.sleep(500);
+		for (int i = 0; i < 100 && usageLogCount(submitted.answerId()) < 1; i++) {
+			Thread.sleep(100);
+		}
+		assertThat(usageLogCount(submitted.answerId())).as("A의 실패 처리 완료 신호").isEqualTo(1L);
 		assertThat(answerRepository.findById(submitted.answerId()).orElseThrow().getFeedbackStatus())
 			.isEqualTo(FeedbackStatus.PENDING);
 
@@ -268,6 +275,7 @@ class FeedbackRetryFlowTest {
 		releaseB.countDown();
 		assertThat(waitFor(submitted.answerId(), FeedbackStatus.COMPLETED)).isEqualTo(FeedbackStatus.COMPLETED);
 		assertThat(itemReasons(submitted.answerId())).containsExactly("새 시도 B");
+		assertThat(usageLogCount(submitted.answerId())).isEqualTo(2L);
 	}
 
 	private long usageLogCount(String answerId) {
