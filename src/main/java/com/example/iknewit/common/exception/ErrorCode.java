@@ -21,6 +21,9 @@ public enum ErrorCode {
 	ONBOARDING_ALREADY_DONE(HttpStatus.CONFLICT, "이미 온보딩을 완료했습니다."),
 	ONBOARDING_REQUIRED(HttpStatus.FORBIDDEN, "온보딩을 먼저 완료해주세요."),
 	NO_QUESTIONS_AVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "출제할 수 있는 질문이 없습니다. 잠시 후 다시 시도해주세요."),
+	// 답변 제출
+	ANSWER_TOO_SHORT(HttpStatus.BAD_REQUEST, "답변은 10자 이상 입력해주세요."),
+	ALREADY_ANSWERED_TODAY(HttpStatus.CONFLICT, "오늘은 이미 답변을 제출했습니다."),
 	// 소셜 로그인 (프론트로 리다이렉트할 때 error 쿼리 값으로 사용)
 	EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "인증되지 않은 이메일 계정은 사용할 수 없습니다."),
 	OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했습니다. 다시 시도해주세요.");
