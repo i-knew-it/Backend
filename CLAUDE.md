@@ -115,7 +115,7 @@ src/main/java/com/<패키지명>/
 | 인증 | password_reset_tokens | 비밀번호 재설정 토큰 해시 (1회용, 30분, 사용자당 1개) |
 | 질문 | questions | 질문 풀 |
 | 질문 | daily_question_assignments | 날짜별 배정 (멱등성 보장) |
-| 답변 | answers | 답변 원문 + 상태 (`feedback_viewed_at` 컬럼 포함) |
+| 답변 | answers | 답변 원문 + 학습 상태(`status`) + AI 피드백 상태(`feedback_status` PENDING/COMPLETED/FAILED, V7) (`feedback_viewed_at` 컬럼 포함) |
 | 답변 | answer_feedback_items | AI 피드백 항목 |
 | 답변 | chat_messages | 꼬리 질문 대화 |
 | 노트 | learning_notes | 자동 생성 마크다운 노트 |
@@ -264,6 +264,7 @@ GET    /admin/ai-usage
 | 비밀번호 재설정 | 프론트가 `POST /auth/password/forgot {email}` (항상 200, 가입 여부를 알려주지 않음) → 메일의 링크 `{FRONTEND_URL}/reset-password?token=...`(30분, 1회용) → 프론트의 해당 페이지가 `POST /auth/password/reset {token, newPassword, newPasswordConfirm}` 호출 → 성공하면 모든 기기가 로그아웃되므로 로그인 화면으로 이동. 같은 이메일은 1시간 3회까지 요청 가능 |
 | 온보딩 | `POST /onboarding/complete {fields:[{conceptTag, level}], notifyAt, timezone}`을 가입 직후 1회 호출(이미 완료면 409). 분야는 13개(OS, Network, DB, DataStructure, Algorithm, Java, Python, JavaScript, TypeScript, CppLang, Spring, React, NodeJS)에서 중복 없이 선택, 수준은 BEGINNER/ELEMENTARY/INTERMEDIATE. `notifyAt`이 없으면 알림 꺼짐. 타임존은 `users.timezone`에 저장한다(`user_notification_settings`에는 timezone 컬럼이 없음). 완료 여부는 `GET /onboarding/status` |
 | 오늘의 질문 | `GET /questions/today`. "오늘"은 사용자 타임존 기준 날짜이고 하루 고정(같은 날 몇 번을 호출해도 같은 질문). 사용자의 (분야, 수준)에 맞는 질문 중 최근 30일에 나오지 않은 것을 랜덤 선택하고, 소진되면 가장 오래전에 나온 질문을 다시 낸다. 응답에 채점 기준(`evaluation_criteria`)은 절대 포함하지 않는다 |
+| 답변 제출 | `POST /answers {questionId, content}` → 202 `{answerId, feedbackStatus}`. 응답 시점의 `feedbackStatus`는 항상 `PENDING`(`PENDING`/`COMPLETED`/`FAILED`). `content`는 500자 이하(초과 시 400 `VALIDATION_ERROR`). 순서: 공백 제외(`trim`) 10자 미만이면 400 `ANSWER_TOO_SHORT` → 오늘(사용자 타임존) 이미 답변했으면 409 `ALREADY_ANSWERED_TODAY` → 오늘 내게 배정된 질문이 아니면 403 `FORBIDDEN`(없는 질문·어제 질문·남의 질문 모두 같은 403). 저장되는 내용은 앞뒤 공백을 자른 값. AI 분석은 저장 커밋 후 비동기로 시작하며 실패해도 답변은 남고 `FAILED`가 된다 |
 | 쿠키 인증 | 프론트 요청에 `credentials: 'include'` 필요. SameSite=Strict라 프론트와 API는 같은 사이트(예: app.도메인, api.도메인)여야 함. CORS 허용 origin은 환경변수 `FRONTEND_URL` |
 
 ---
@@ -300,5 +301,5 @@ GET    /admin/ai-usage
 5. **알림 중복 발송 없음** (하루 1회 발송 보장)
 6. **API 키는 환경변수로 관리** (코드에 직접 넣지 않음)
 7. **같은 사용자의 인증 작업은 사용자 행을 먼저 잠근다**: 로그인, 토큰 갱신(`refresh`), 소셜 로그인(`SocialAuthService`), 비밀번호 재설정, 재설정 메일 요청은 `SELECT ... FOR UPDATE`(`findByEmailForUpdate`, `findByIdForUpdate`)로 사용자 행을 잠근 뒤 토큰 테이블을 건드린다. 단, 로그인은 오답 요청이 잠금을 잡지 않도록 잠금 없이(해시 문자열만 조회) 먼저 비밀번호를 확인하고, 맞은 경우에만 잠근 뒤 최신 해시로 다시 확인한다. 잠금 순서는 항상 "사용자 행 → 토큰 행"이어야 서로 기다리는 교착이 생기지 않는다. (Hibernate는 PostgreSQL에서 `for no key update`를 써서 외래키 검사와 충돌하지 않으므로 교착은 없지만, 갱신이 잠그지 않으면 로그인의 "전체 삭제"가 갱신이 새로 넣은 토큰을 지우지 못해 단일 디바이스 정책이 깨지므로 `refresh`도 잠근다)
-8. **사용자당 1회성 작업은 사용자 행을 잠가서 직렬화한다**: 온보딩 완료는 `findByIdForUpdate`로 잠근 뒤 완료 여부를 확인한다(더블클릭에도 한 번만 처리). 하루 1건 배정(`daily_question_assignments`)은 예외를 잡지 않고 `INSERT ... ON CONFLICT DO NOTHING`으로 넣은 뒤 다시 조회한다. PostgreSQL에서는 실패한 INSERT가 트랜잭션을 중단시켜 이후 조회를 못 하기 때문이다
+8. **사용자당 1회성 작업은 사용자 행을 잠가서 직렬화한다**: 온보딩 완료와 답변 제출(`AnswerService.submit`)은 `findByIdForUpdate`로 잠근 뒤 완료·제출 여부를 확인한다(더블클릭에도 한 번만 처리). 하루 1건 배정(`daily_question_assignments`)은 예외를 잡지 않고 `INSERT ... ON CONFLICT DO NOTHING`으로 넣은 뒤 다시 조회한다. PostgreSQL에서는 실패한 INSERT가 트랜잭션을 중단시켜 이후 조회를 못 하기 때문이다
 9. **질문 풀 시드(`V5__seed_questions.sql`)는 적용된 뒤 수정하지 않는다**: Flyway가 체크섬 오류를 내므로 질문을 고치거나 추가할 때는 `V6` 이후 마이그레이션을 새로 만든다. 분야 태그는 13개(`ConceptTags`)로 고정이고, 새 분야를 추가하면 `ConceptTags`와 온보딩 검증, 시드를 함께 갱신한다

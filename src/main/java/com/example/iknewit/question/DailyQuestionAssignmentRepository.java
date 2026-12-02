@@ -14,6 +14,9 @@ public interface DailyQuestionAssignmentRepository extends JpaRepository<DailyQu
 
 	Optional<DailyQuestionAssignment> findByUserIdAndAssignedDate(String userId, LocalDate assignedDate);
 
+	// 이 질문이 이 사용자에게 그 날짜로 배정된 것인지 (답변 제출 시 questionId 검증)
+	boolean existsByUserIdAndQuestionIdAndAssignedDate(String userId, String questionId, LocalDate assignedDate);
+
 	// since(포함) 이후에 출제된 질문 ID
 	@Query("select a.questionId from DailyQuestionAssignment a where a.userId = :userId and a.assignedDate >= :since")
 	Set<String> findQuestionIdsAssignedSince(@Param("userId") String userId, @Param("since") LocalDate since);

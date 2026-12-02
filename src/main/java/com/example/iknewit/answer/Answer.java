@@ -48,6 +48,12 @@ public class Answer extends BaseSoftDeleteEntity {
 	@Column(nullable = false, columnDefinition = "answer_status")
 	private AnswerStatus status;
 
+	// AI 피드백 생성 상태. 변경은 AnswerRepository의 UPDATE 쿼리로 한다(분석이 별도 스레드·트랜잭션에서 끝나기 때문)
+	@Enumerated(EnumType.STRING)
+	@JdbcType(PostgreSQLEnumJdbcType.class)
+	@Column(name = "feedback_status", nullable = false, columnDefinition = "feedback_status")
+	private FeedbackStatus feedbackStatus;
+
 	// 피드백 최초 확인 시각 (이탈 시 자동 완료 처리 기준)
 	@Column(name = "feedback_viewed_at")
 	private Instant feedbackViewedAt;
@@ -63,5 +69,6 @@ public class Answer extends BaseSoftDeleteEntity {
 		this.content = content;
 		this.answeredDate = answeredDate;
 		this.status = AnswerStatus.SUBMITTED;
+		this.feedbackStatus = FeedbackStatus.PENDING;
 	}
 }
