@@ -14,10 +14,12 @@ import com.example.iknewit.question.QuestionSource;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
+import com.jayway.jsonpath.JsonPath;
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -130,6 +132,7 @@ class AnswerFeedbackApiTest {
 			.andExpect(jsonPath("$.feedbackStatus").value("COMPLETED"))
 			.andExpect(jsonPath("$.remainingRetries").value(3))
 			.andExpect(jsonPath("$.items.length()").value(3))
+			.andExpect(jsonPath("$.content").value("프로세스는 독립된 메모리 공간을 가진다"))
 			.andExpect(jsonPath("$.items[0].judgment").value("CORRECT"))
 			.andExpect(jsonPath("$.items[0].targetText").value("독립된 메모리 공간"))
 			.andExpect(jsonPath("$.items[0].reason").value("정확합니다."))
@@ -167,6 +170,44 @@ class AnswerFeedbackApiTest {
 		retry(user, answer.getId())
 			.andExpect(status().isAccepted())
 			.andExpect(jsonPath("$.learningCompleted").value(false));
+	}
+
+	@Test
+	void 항목_id는_저장된_항목의_id이고_저장_순서대로_커진다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		saveItems(answer);
+		setState(answer, FeedbackStatus.COMPLETED, 0);
+
+		String body = getFeedback(user, answer.getId()).andExpect(status().isOk())
+			.andReturn().getResponse().getContentAsString();
+
+		List<String> ids = JsonPath.read(body, "$.items[*].id");
+		List<String> stored = itemRepository.findByAnswerIdOrderByIdAsc(answer.getId()).stream()
+			.map(AnswerFeedbackItem::getId).toList();
+		assertThat(ids).hasSize(3).containsExactlyElementsOf(stored).doesNotHaveDuplicates();
+		assertThat(ids).allSatisfy(id -> assertThat(id).hasSize(26));
+		// ULID는 시간순이라 응답 순서(AI가 돌려준 순서)와 id 정렬 순서가 같다
+		assertThat(ids).isSorted();
+	}
+
+	@Test
+	void 답변_원문은_피드백_상태와_상관없이_내려간다() throws Exception {
+		User user = saveUser();
+		Answer pending = saveAnswer(user);
+		Answer failed = saveAnswer(user);
+		setState(failed, FeedbackStatus.FAILED, 0);
+
+		getFeedback(user, pending.getId())
+			.andExpect(jsonPath("$.feedbackStatus").value("PENDING"))
+			.andExpect(jsonPath("$.content").value("프로세스는 독립된 메모리 공간을 가진다"));
+		getFeedback(user, failed.getId())
+			.andExpect(jsonPath("$.feedbackStatus").value("FAILED"))
+			.andExpect(jsonPath("$.content").value("프로세스는 독립된 메모리 공간을 가진다"));
+		// 재시도 응답에도 같은 원문이 담긴다
+		retry(user, failed.getId())
+			.andExpect(status().isAccepted())
+			.andExpect(jsonPath("$.content").value("프로세스는 독립된 메모리 공간을 가진다"));
 	}
 
 	@Test
