@@ -3,6 +3,7 @@ package com.example.iknewit.answer;
 import com.example.iknewit.answer.dto.FeedbackResponse;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.user.UserRepository;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.context.ApplicationEventPublisher;
@@ -18,12 +19,14 @@ public class AnswerFeedbackService {
 	// 답변당 재시도 한도. 재시도 1회마다 AI 호출 비용이 든다
 	static final int MAX_RETRIES = 3;
 
+	private final UserRepository userRepository;
 	private final AnswerRepository answerRepository;
 	private final AnswerFeedbackItemRepository feedbackItemRepository;
 	private final ApplicationEventPublisher eventPublisher;
 
-	public AnswerFeedbackService(AnswerRepository answerRepository,
+	public AnswerFeedbackService(UserRepository userRepository, AnswerRepository answerRepository,
 		AnswerFeedbackItemRepository feedbackItemRepository, ApplicationEventPublisher eventPublisher) {
+		this.userRepository = userRepository;
 		this.answerRepository = answerRepository;
 		this.feedbackItemRepository = feedbackItemRepository;
 		this.eventPublisher = eventPublisher;
@@ -35,6 +38,7 @@ public class AnswerFeedbackService {
 	 */
 	@Transactional
 	public FeedbackResponse getFeedback(String userId, String answerId) {
+		requireActiveUser(userId);
 		Answer answer = findOwned(userId, answerId);
 		List<FeedbackResponse.Item> items = List.of();
 		if (answer.getFeedbackStatus() == FeedbackStatus.COMPLETED) {
@@ -56,6 +60,7 @@ public class AnswerFeedbackService {
 	 */
 	@Transactional
 	public FeedbackResponse retry(String userId, String answerId) {
+		requireActiveUser(userId);
 		findOwned(userId, answerId);
 		int claimed = answerRepository.claimFeedbackRetry(answerId, userId,
 			FeedbackStatus.FAILED, FeedbackStatus.PENDING, MAX_RETRIES);
@@ -72,6 +77,14 @@ public class AnswerFeedbackService {
 		// 리스너가 AFTER_COMMIT에 실행되므로 PENDING 전환이 커밋된 뒤에만 분석이 시작된다
 		eventPublisher.publishEvent(new AnswerSubmitted(answerId));
 		return toResponse(current, List.of());
+	}
+
+	// Access Token은 DB를 확인하지 않으므로, 토큰이 유효해도 그 사이 탈퇴(soft delete)한 계정일 수 있다.
+	// 이 경우 인증이 유효하지 않은 것으로 보고 401을 준다(답변 제출·오늘의 질문·내 정보 조회와 같은 처리)
+	private void requireActiveUser(String userId) {
+		if (!userRepository.existsByIdAndDeletedAtIsNull(userId)) {
+			throw new ApiException(ErrorCode.TOKEN_INVALID);
+		}
 	}
 
 	// 없는 답변·삭제된 답변·남의 답변은 모두 같은 403이다(답변 존재 여부를 알려주지 않기 위해)

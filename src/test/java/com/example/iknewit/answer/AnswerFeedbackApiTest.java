@@ -217,6 +217,34 @@ class AnswerFeedbackApiTest {
 	}
 
 	@Test
+	void 탈퇴한_계정의_토큰으로는_조회도_재시도도_401이다() throws Exception {
+		User user = saveUser();
+		Answer completed = saveAnswer(user);
+		saveItems(completed);
+		setState(completed, FeedbackStatus.COMPLETED, 0);
+		Answer failed = saveAnswer(user);
+		setState(failed, FeedbackStatus.FAILED, 0);
+		// 토큰은 아직 유효하지만 계정이 그 사이 탈퇴(soft delete)한 상황
+		User withdrawn = userRepository.findById(user.getId()).orElseThrow();
+		withdrawn.softDelete();
+		userRepository.saveAndFlush(withdrawn);
+		String token = bearer(user);
+
+		mockMvc.perform(get("/answers/" + completed.getId() + "/feedback").header(HttpHeaders.AUTHORIZATION, token))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+		mockMvc.perform(post("/answers/" + failed.getId() + "/feedback/retry").header(HttpHeaders.AUTHORIZATION, token))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+
+		// 거절되었으니 상태·횟수·확인 시각은 그대로다
+		assertThat(retryCount(failed)).isZero();
+		assertThat(jdbcTemplate.queryForObject("select feedback_status::text from answers where id = ?", String.class, failed.getId()))
+			.isEqualTo("FAILED");
+		assertThat(viewedAt(completed)).isNull();
+	}
+
+	@Test
 	void 조회와_재시도는_토큰이_없으면_401이다() throws Exception {
 		mockMvc.perform(get("/answers/01HXXX/feedback")).andExpect(status().isUnauthorized());
 		mockMvc.perform(post("/answers/01HXXX/feedback/retry")).andExpect(status().isUnauthorized());
