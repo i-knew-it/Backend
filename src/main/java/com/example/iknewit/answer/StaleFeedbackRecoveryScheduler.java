@@ -33,7 +33,10 @@ public class StaleFeedbackRecoveryScheduler {
 		this.staleTimeout = staleTimeout;
 	}
 
-	@Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+	// 주기는 설정(ai.feedback.stale-check-interval, ISO-8601, 기본 PT1M)이다. 테스트 JVM은 이 값을 아주 길게 줘서
+	// 주기 작업이 테스트 도중 DB를 건드리지 않게 한다(캐시되어 살아 있는 모든 컨텍스트의 스케줄러가 같은 DB를 보기 때문)
+	@Scheduled(fixedDelayString = "${ai.feedback.stale-check-interval:PT1M}",
+		initialDelayString = "${ai.feedback.stale-check-interval:PT1M}")
 	public void recoverStale() {
 		recover(Instant.now());
 	}
