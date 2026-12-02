@@ -139,6 +139,37 @@ class AnswerFeedbackApiTest {
 	}
 
 	@Test
+	void 학습을_완료했는지가_learningCompleted로_내려간다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		saveItems(answer);
+		setState(answer, FeedbackStatus.COMPLETED, 0);
+
+		// 아직 학습을 완료하지 않았다(피드백이 COMPLETED여도 학습 완료와는 별개다)
+		getFeedback(user, answer.getId())
+			.andExpect(jsonPath("$.feedbackStatus").value("COMPLETED"))
+			.andExpect(jsonPath("$.learningCompleted").value(false));
+
+		// 학습을 완료한 뒤에는 새로고침해도 true다
+		jdbcTemplate.update("update answers set status = 'COMPLETED'::answer_status where id = ?", answer.getId());
+		entityManager.clear();
+		getFeedback(user, answer.getId())
+			.andExpect(jsonPath("$.feedbackStatus").value("COMPLETED"))
+			.andExpect(jsonPath("$.learningCompleted").value(true));
+	}
+
+	@Test
+	void 재시도_응답의_learningCompleted는_false다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		setState(answer, FeedbackStatus.FAILED, 0);
+
+		retry(user, answer.getId())
+			.andExpect(status().isAccepted())
+			.andExpect(jsonPath("$.learningCompleted").value(false));
+	}
+
+	@Test
 	void 처리_중이거나_실패한_피드백은_항목이_비어_있다() throws Exception {
 		User user = saveUser();
 		Answer pending = saveAnswer(user);

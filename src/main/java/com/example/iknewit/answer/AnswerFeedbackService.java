@@ -97,6 +97,7 @@ public class AnswerFeedbackService {
 
 	private FeedbackResponse toResponse(Answer answer, List<FeedbackResponse.Item> items) {
 		int remaining = Math.max(0, MAX_RETRIES - answer.getFeedbackRetryCount());
-		return new FeedbackResponse(answer.getId(), answer.getFeedbackStatus(), remaining, items);
+		return new FeedbackResponse(answer.getId(), answer.getFeedbackStatus(), remaining,
+			answer.getStatus() == AnswerStatus.COMPLETED, items);
 	}
 }
