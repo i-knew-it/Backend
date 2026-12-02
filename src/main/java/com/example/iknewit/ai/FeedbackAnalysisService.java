@@ -47,7 +47,11 @@ public class FeedbackAnalysisService {
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
 	}
 
-	public void analyze(String answerId) {
+	/**
+	 * @param attempt 이 분석 요청의 시도 번호(최초 0, 재시도마다 1씩 증가). 이 번호가 DB의 현재 번호와 다르면
+	 *                복구와 재시도로 이미 밀려난 오래된 요청이므로, AI를 호출하지 않고 결과도 기록하지 않는다
+	 */
+	public void analyze(String answerId, int attempt) {
 		Optional<Answer> found = answerRepository.findByIdAndDeletedAtIsNull(answerId);
 		if (found.isEmpty()) {
 			log.warn("피드백 분석 대상 답변이 없습니다: answerId={}", answerId);
@@ -58,10 +62,16 @@ public class FeedbackAnalysisService {
 		if (answer.getFeedbackStatus() != FeedbackStatus.PENDING) {
 			return;
 		}
+		// 대기열에서 오래 기다리는 사이 복구 → 재시도로 새 시도가 시작됐다면 이 요청은 밀려난 것이다(AI 비용도 아낀다)
+		if (answer.getFeedbackRetryCount() != attempt) {
+			log.warn("밀려난 분석 요청을 건너뜁니다: answerId={}, 요청 시도={}, 현재 시도={}",
+				answerId, attempt, answer.getFeedbackRetryCount());
+			return;
+		}
 		Optional<Question> question = questionRepository.findById(answer.getQuestionId());
 		if (question.isEmpty()) {
 			log.error("피드백 분석에 쓸 질문이 없습니다: answerId={}", answerId);
-			recordFailure(answerId, null);
+			recordFailure(answerId, attempt, null);
 			return;
 		}
 
@@ -73,10 +83,10 @@ public class FeedbackAnalysisService {
 			// 답변 원문·AI 응답·키가 로그에 남지 않도록 고정 문구와 원인 예외의 클래스 이름만 기록한다
 			// (예: 인증 오류, 모델 없음, 시간 초과를 클래스 이름으로 구분할 수 있다)
 			log.warn("AI 피드백 생성 실패: answerId={}, reason={}, cause={}", answerId, e.getMessage(), causeChain(e));
-			recordFailure(answerId, e.getUsage());
+			recordFailure(answerId, attempt, e.getUsage());
 			return;
 		}
-		recordSuccess(answerId, result);
+		recordSuccess(answerId, attempt, result);
 	}
 
 	// 원인 예외를 클래스 이름으로만 이어 붙인다 (메시지는 요청·응답 내용을 담을 수 있어 쓰지 않는다). 순환 방지를 위해 최대 5단계
@@ -92,13 +102,14 @@ public class FeedbackAnalysisService {
 
 	/**
 	 * 피드백 항목 + 사용량 로그 + COMPLETED를 한 트랜잭션으로. 항목은 AI가 돌려준 순서대로 저장한다.
-	 * 상태를 PENDING → COMPLETED로 바꾸는 조건부 UPDATE를 먼저 해서 "내 결과로 확정할 수 있는지"를 가린다.
-	 * 이미 다른 작업이 결과를 남겼다면(0행) 내 항목은 버리고, AI를 호출해 토큰은 썼으므로 사용량만 기록한다.
-	 * UPDATE가 행을 잠그기 때문에 겹친 작업이 둘 다 항목을 저장하는 일은 없다.
+	 * 상태를 PENDING → COMPLETED로 바꾸는 조건부 UPDATE를 먼저 해서 "이 시도가 아직 이 답변의 주인인지"를 가린다.
+	 * 이미 다른 작업이 결과를 남겼거나 복구·재시도로 새 시도가 시작됐다면(0행) 내 항목은 버리고,
+	 * AI를 호출해 토큰은 썼으므로 사용량만 기록한다. UPDATE가 행을 잠그기 때문에 겹친 작업이 둘 다 항목을 저장하는 일은 없다.
 	 */
-	private void recordSuccess(String answerId, FeedbackResult result) {
+	private void recordSuccess(String answerId, int attempt, FeedbackResult result) {
 		transactionTemplate.executeWithoutResult(status -> {
-			int claimed = answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
+			int claimed = answerRepository.transitionFeedbackStatus(answerId, attempt,
+				FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
 			if (claimed == 1) {
 				Answer answerRef = answerRepository.getReferenceById(answerId);
 				for (FeedbackItem item : result.items()) {
@@ -110,18 +121,18 @@ public class FeedbackAnalysisService {
 						.build());
 				}
 			} else {
-				log.warn("피드백 결과를 버렸습니다(이미 다른 작업이 처리함): answerId={}", answerId);
+				log.warn("피드백 결과를 버렸습니다(이미 다른 작업이 처리했거나 새 시도로 밀려남): answerId={}, 시도={}", answerId, attempt);
 			}
 			saveUsage(answerId, result.usage());
 		});
 	}
 
 	// 실패해도 토큰을 썼다면(응답 형식 오류 등) 사용량은 남긴다. 호출 자체가 실패했으면 usage가 null이라 남기지 않는다.
-	// 상태는 PENDING일 때만 FAILED로 바꾼다(다른 작업이 이미 남긴 결과를 덮어쓰지 않는다)
-	private void recordFailure(String answerId, TokenUsage usage) {
+	// 상태는 이 시도가 아직 PENDING의 주인일 때만 FAILED로 바꾼다(다른 작업이 남긴 결과나 새 시도의 PENDING을 덮어쓰지 않는다)
+	private void recordFailure(String answerId, int attempt, TokenUsage usage) {
 		transactionTemplate.executeWithoutResult(status -> {
 			saveUsage(answerId, usage);
-			answerRepository.transitionFeedbackStatus(answerId, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
+			answerRepository.transitionFeedbackStatus(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
 		});
 	}
 

@@ -193,10 +193,10 @@ class QuestionControllerTest {
 		assign(user, question, today);
 		Answer answer = saveAnswer(user, question, today);
 
-		answerRepository.transitionFeedbackStatus(answer.getId(), FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
+		answerRepository.transitionFeedbackStatus(answer.getId(), 0, FeedbackStatus.PENDING, FeedbackStatus.COMPLETED);
 		todayJson(user).andExpect(jsonPath("$.feedbackStatus").value("COMPLETED"));
 
-		answerRepository.transitionFeedbackStatus(answer.getId(), FeedbackStatus.COMPLETED, FeedbackStatus.FAILED);
+		answerRepository.transitionFeedbackStatus(answer.getId(), 0, FeedbackStatus.COMPLETED, FeedbackStatus.FAILED);
 		todayJson(user).andExpect(jsonPath("$.feedbackStatus").value("FAILED"));
 	}
 

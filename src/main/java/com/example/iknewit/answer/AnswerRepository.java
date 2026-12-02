@@ -20,16 +20,19 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	Optional<Answer> findByUserIdAndAnsweredDateAndDeletedAtIsNull(String userId, LocalDate answeredDate);
 
 	/**
-	 * 피드백 상태를 from일 때만 to로 바꾼다. 바뀐 행 수(1 또는 0)로 "내가 바꿨는지"를 알 수 있다.
-	 * 조건 없이 덮어쓰면 오래된 작업이 다른 작업이 이미 남긴 결과(COMPLETED/FAILED/새 재시도의 PENDING)를 되돌릴 수 있어서,
-	 * 비동기 분석은 항상 PENDING → COMPLETED/FAILED로만 바꾼다. 엔티티를 읽어 덮어쓰지 않고 한 컬럼만 갱신하므로
-	 * 다른 변경(학습 완료 처리 등)과도 충돌하지 않는다.
+	 * 피드백 상태를 from일 때만, 그리고 이 분석의 시도 번호(attempt)가 아직 현재 번호일 때만 to로 바꾼다.
+	 * 바뀐 행 수(1 또는 0)로 "이 분석이 아직 이 답변의 주인인지"를 알 수 있다.
+	 * 조건 없이 덮어쓰면 오래된 작업이 다른 작업이 이미 남긴 결과(COMPLETED/FAILED)를 되돌릴 수 있고, 상태만 확인하면
+	 * 복구 → 재시도로 새 시도(같은 PENDING)가 시작된 뒤에 늦게 끝난 이전 시도가 새 시도의 상태를 바꿔 버린다.
+	 * 시도 번호(feedback_retry_count)는 재시도를 선점할 때만 올라가므로 시도마다 다르다. 엔티티를 읽어 덮어쓰지 않고
+	 * 한 컬럼만 갱신하므로 다른 변경(학습 완료 처리 등)과도 충돌하지 않는다.
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.feedbackStatus = :to where a.id = :id and a.feedbackStatus = :from")
-	int transitionFeedbackStatus(@Param("id") String id, @Param("from") FeedbackStatus from,
-		@Param("to") FeedbackStatus to);
+	@Query("update Answer a set a.feedbackStatus = :to "
+		+ "where a.id = :id and a.feedbackRetryCount = :attempt and a.feedbackStatus = :from")
+	int transitionFeedbackStatus(@Param("id") String id, @Param("attempt") int attempt,
+		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to);
 
 	/**
 	 * 재시도를 선점한다: 내 삭제되지 않은 답변이 from(FAILED)이고 재시도 횟수가 한도 미만일 때만
@@ -38,11 +41,25 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1 "
+	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1, "
+		+ "a.feedbackRequestedAt = :now "
 		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null "
 		+ "and a.feedbackStatus = :from and a.feedbackRetryCount < :maxRetries")
 	int claimFeedbackRetry(@Param("id") String id, @Param("userId") String userId,
-		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to, @Param("maxRetries") int maxRetries);
+		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to, @Param("maxRetries") int maxRetries,
+		@Param("now") Instant now);
+
+	/**
+	 * 분석 요청 시각이 cutoff보다 오래된 from(PENDING) 답변을 to(FAILED)로 바꾼다. 서버 재시작 등으로 분석이 끊겨
+	 * PENDING에 갇힌 답변을 사용자가 재시도할 수 있는 상태로 풀어 주는 용도다. 조건부 UPDATE라 그사이 분석이
+	 * 정상적으로 끝난 답변(COMPLETED/FAILED)은 건드리지 않고, 바꾼 행 수를 돌려준다.
+	 */
+	@Transactional
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update Answer a set a.feedbackStatus = :to "
+		+ "where a.feedbackStatus = :from and a.feedbackRequestedAt < :cutoff and a.deletedAt is null")
+	int transitionStaleFeedbackStatus(@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to,
+		@Param("cutoff") Instant cutoff);
 
 	/**
 	 * 피드백을 처음 확인한 시각을 기록한다. 이미 있으면 덮어쓰지 않는다(이탈 시 자동 완료 처리의 기준 시각).

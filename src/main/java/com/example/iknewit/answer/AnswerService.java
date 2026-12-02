@@ -65,7 +65,7 @@ public class AnswerService {
 			.answeredDate(today)
 			.build());
 		// 리스너가 AFTER_COMMIT에 실행되므로 답변이 커밋된 뒤에만 분석이 시작된다
-		eventPublisher.publishEvent(new AnswerSubmitted(answer.getId()));
+		eventPublisher.publishEvent(new AnswerSubmitted(answer.getId(), answer.getFeedbackRetryCount()));
 		return AnswerResponse.of(answer);
 	}
 }
