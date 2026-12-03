@@ -53,19 +53,21 @@ public class ClaudeChatService implements AiChatService {
 		try (Stream<ChatResponse> chunks = chatModel.stream(prompt).timeout(STREAM_IDLE_TIMEOUT).toStream()) {
 			for (Iterator<ChatResponse> it = chunks.iterator(); it.hasNext();) {
 				ChatResponse chunk = it.next();
+				// 사용량을 텍스트 전달보다 먼저 읽는다. 같은 조각에 둘이 함께 오는데 전달 중에 받는 쪽이 끊기면
+				// (onText가 예외를 던지면) 그 조각의 사용량을 놓치기 때문이다
+				TokenUsage chunkUsage = ClaudeSupport.usageOf(chunk);
+				if (chunkUsage != null) {
+					usage = chunkUsage;
+				}
 				String piece = textOf(chunk);
 				if (piece != null && !piece.isEmpty()) {
 					text.append(piece);
 					onText.accept(piece);
 				}
-				TokenUsage chunkUsage = ClaudeSupport.usageOf(chunk);
-				if (chunkUsage != null) {
-					usage = chunkUsage;
-				}
 			}
 		} catch (ChatStreamAbortedException e) {
-			// onText가 던진 예외(클라이언트 연결 끊김 등)는 AI 호출 실패와 구분해서 그대로 전달한다
-			throw e;
+			// onText가 던진 예외(클라이언트 연결 끊김 등)는 AI 호출 실패와 구분해서 전달하되, 그때까지 받은 사용량을 담는다
+			throw new ChatStreamAbortedException(e.getMessage(), e.getCause(), usage);
 		} catch (RuntimeException e) {
 			// 호출이 중간에 실패했다. 사용량은 마지막 조각에 오는 경우가 많아 아직 못 받았을 수 있다(그러면 null).
 			// 이미 받았다면 토큰은 쓴 것이므로 함께 담아서 비용이 기록되게 한다

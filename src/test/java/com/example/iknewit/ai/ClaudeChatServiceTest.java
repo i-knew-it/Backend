@@ -132,6 +132,25 @@ class ClaudeChatServiceTest {
 	}
 
 	@Test
+	void 텍스트와_사용량이_함께_온_조각에서_받는_쪽이_중단해도_그_사용량을_담는다() {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(lastChunk("마지막 조각", 900, 40)));
+
+		assertThatThrownBy(() -> service.stream("시스템", turns, piece -> {
+			throw new ChatStreamAbortedException("연결 종료", null);
+		})).isInstanceOfSatisfying(ChatStreamAbortedException.class,
+			e -> assertThat(e.getUsage()).isEqualTo(new TokenUsage(900, 40)));
+	}
+
+	@Test
+	void 사용량을_받기_전에_중단하면_사용량은_null이다() {
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chunk("안"), lastChunk("녕", 900, 40)));
+
+		assertThatThrownBy(() -> service.stream("시스템", turns, piece -> {
+			throw new ChatStreamAbortedException("연결 종료", null);
+		})).isInstanceOfSatisfying(ChatStreamAbortedException.class, e -> assertThat(e.getUsage()).isNull());
+	}
+
+	@Test
 	void 스트림을_시작하지_못해도_AI_호출_실패다() {
 		when(chatModel.stream(any(Prompt.class))).thenThrow(new IllegalStateException("키 오류"));
 

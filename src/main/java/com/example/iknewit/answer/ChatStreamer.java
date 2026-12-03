@@ -128,6 +128,8 @@ public class ChatStreamer {
 	private void run(SseEmitter emitter, AtomicReference<StreamState> state, Runnable release, String userId,
 		ChatService.PreparedTurn turn) {
 		ChatReply reply = null;
+		// commit이 끝났는지. 끝났다면 사용량은 commit 안에서 이미 기록됐으므로, 그 뒤의 실패에서는 다시 기록하지 않는다
+		boolean committed = false;
 		try {
 			reply = aiChatService.stream(promptBuilder.systemPrompt(), turn.turns(),
 				piece -> send(emitter, state, "token", new TokenEvent(piece)));
@@ -143,6 +145,7 @@ public class ChatStreamer {
 				recordUsageQuietly(turn.answerId(), reply.usage());
 				return;
 			}
+			committed = true;
 			release.run();
 			try {
 				send(emitter, state, "done", saved);
@@ -152,11 +155,13 @@ public class ChatStreamer {
 				log.info("꼬리 질문 저장됨, 완료 이벤트 전달 실패: answerId={}", turn.answerId());
 			}
 		} catch (ChatStreamAbortedException e) {
-			// AI 응답을 받는 도중 클라이언트가 연결을 끊었다. 저장하지 않았고 조용히 끝낸다
+			// AI 응답을 받는 도중 클라이언트가 연결을 끊었다. 저장하지 않았고 조용히 끝낸다.
+			// 끊기기 전에 사용량을 받았다면 토큰은 쓴 것이므로 남긴다(받기 전이면 기록할 값이 없다)
 			log.info("꼬리 질문 스트림 중단(클라이언트 연결 종료): answerId={}", turn.answerId());
+			recordUsageQuietly(turn.answerId(), e.getUsage());
 		} catch (ApiException e) {
 			// 저장 단계의 충돌(CHAT_CONFLICT) 등. AI는 이미 호출해서 토큰을 썼으므로 사용량은 남긴다
-			if (reply != null) {
+			if (reply != null && !committed) {
 				recordUsageQuietly(turn.answerId(), reply.usage());
 			}
 			fail(emitter, release, e.getErrorCode(), e.getMessage());
@@ -168,6 +173,10 @@ public class ChatStreamer {
 			fail(emitter, release, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
 		} catch (RuntimeException e) {
 			log.error("꼬리 질문 처리 중 예상 밖의 오류: answerId={}, error={}", turn.answerId(), e.getClass().getSimpleName());
+			// 응답을 다 받은 뒤 저장 중에 실패했다면(롤백되어 사용량도 남지 않았다) 이미 쓴 토큰을 기록한다
+			if (reply != null && !committed) {
+				recordUsageQuietly(turn.answerId(), reply.usage());
+			}
 			fail(emitter, release, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
 		}
 	}
