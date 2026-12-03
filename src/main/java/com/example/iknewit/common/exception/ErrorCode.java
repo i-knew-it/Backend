@@ -29,6 +29,8 @@ public enum ErrorCode {
 	FEEDBACK_RETRY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "피드백 재시도 횟수를 모두 사용했습니다."),
 	// 학습 완료: AI 피드백을 받은 뒤에만 완료할 수 있다
 	FEEDBACK_NOT_READY(HttpStatus.CONFLICT, "피드백이 아직 준비되지 않아 학습을 완료할 수 없습니다."),
+	// 답변 수정: 학습을 완료한 답변은 스트릭·노트·카드가 이미 반영돼 있어 고칠 수 없다
+	ANSWER_ALREADY_COMPLETED(HttpStatus.CONFLICT, "학습을 완료한 답변은 수정할 수 없습니다."),
 	// 꼬리 질문 대화
 	CHAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "이 답변에서 할 수 있는 대화 횟수를 모두 사용했습니다."),
 	// 같은 답변에 동시에 보낸 다른 요청이 먼저 처리된 경우. 대화를 다시 불러온 뒤 보내면 된다

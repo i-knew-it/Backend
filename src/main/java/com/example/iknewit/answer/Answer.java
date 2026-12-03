@@ -54,9 +54,14 @@ public class Answer extends BaseSoftDeleteEntity {
 	@Column(name = "feedback_status", nullable = false, columnDefinition = "feedback_status")
 	private FeedbackStatus feedbackStatus;
 
-	// AI 피드백 재시도 횟수. 증가는 AnswerRepository의 조건부 UPDATE(claimFeedbackRetry)로만 한다
+	// AI 피드백 재시도 횟수(재시도 한도 계산용, 답변 수정은 세지 않는다). 증가는 AnswerRepository의
+	// 조건부 UPDATE(claimFeedbackRetry)로만 한다
 	@Column(name = "feedback_retry_count", nullable = false)
 	private int feedbackRetryCount;
+
+	// AI 피드백 분석 시도 번호(최초 0, 재시도·답변 수정마다 +1). 분석은 자기 번호가 현재 번호일 때만 결과를 기록한다
+	@Column(name = "feedback_attempt", nullable = false)
+	private int feedbackAttempt;
 
 	// AI 피드백 분석을 마지막으로 요청한 시각. 제출 때 정해지고, 재시도를 선점할 때(claimFeedbackRetry) 갱신된다.
 	// PENDING이 오래 이어진 답변을 찾는 기준이다(StaleFeedbackRecoveryScheduler)

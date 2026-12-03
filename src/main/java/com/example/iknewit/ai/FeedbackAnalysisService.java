@@ -48,8 +48,8 @@ public class FeedbackAnalysisService {
 	}
 
 	/**
-	 * @param attempt 이 분석 요청의 시도 번호(최초 0, 재시도마다 1씩 증가). 이 번호가 DB의 현재 번호와 다르면
-	 *                복구와 재시도로 이미 밀려난 오래된 요청이므로, AI를 호출하지 않고 결과도 기록하지 않는다
+	 * @param attempt 이 분석 요청의 시도 번호(최초 0, 재시도·답변 수정마다 1씩 증가). 이 번호가 DB의 현재 번호와 다르면
+	 *                복구와 재시도·수정으로 이미 밀려난 오래된 요청이므로, AI를 호출하지 않고 결과도 기록하지 않는다
 	 */
 	public void analyze(String answerId, int attempt) {
 		Optional<Answer> found = answerRepository.findByIdAndDeletedAtIsNull(answerId);
@@ -63,9 +63,9 @@ public class FeedbackAnalysisService {
 			return;
 		}
 		// 대기열에서 오래 기다리는 사이 복구 → 재시도로 새 시도가 시작됐다면 이 요청은 밀려난 것이다(AI 비용도 아낀다)
-		if (answer.getFeedbackRetryCount() != attempt) {
+		if (answer.getFeedbackAttempt() != attempt) {
 			log.warn("밀려난 분석 요청을 건너뜁니다: answerId={}, 요청 시도={}, 현재 시도={}",
-				answerId, attempt, answer.getFeedbackRetryCount());
+				answerId, attempt, answer.getFeedbackAttempt());
 			return;
 		}
 		Optional<Question> question = questionRepository.findById(answer.getQuestionId());

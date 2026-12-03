@@ -38,7 +38,7 @@ class ChatStreamerTest {
 	private final ChatService chatService = mock(ChatService.class);
 	private ChatStreamer streamer;
 
-	private final ChatService.PreparedTurn turn = new ChatService.PreparedTurn("answer-1", null, null, List.of());
+	private final ChatService.PreparedTurn turn = new ChatService.PreparedTurn("answer-1", null, null, 0, List.of());
 
 	@BeforeEach
 	void setUp() {
