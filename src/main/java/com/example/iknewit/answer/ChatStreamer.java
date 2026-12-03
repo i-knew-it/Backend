@@ -12,8 +12,11 @@ import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -48,10 +51,20 @@ public class ChatStreamer {
 	public record ErrorEvent(String code, String message) {
 	}
 
+	/**
+	 * 스트림 하나의 진행 상태. OPEN(진행 중) → CLOSED(저장 전에 종료됨) 또는 WRITING(저장을 시작함)으로만 바뀌고,
+	 * 한 번 바뀌면 되돌아가지 않는다. 종료 알림과 저장 시작이 같은 전환을 두고 겨루므로 둘 중 하나만 이긴다.
+	 */
+	private enum StreamState {
+		OPEN, WRITING, CLOSED
+	}
+
 	private final AiChatService aiChatService;
 	private final ChatService chatService;
 	private final ChatPromptBuilder promptBuilder;
 	private final ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+	// 지금 스트림을 진행 중인 사용자. 사용자당 1개만 허용한다
+	private final Set<String> inFlightUsers = ConcurrentHashMap.newKeySet();
 
 	public ChatStreamer(AiChatService aiChatService, ChatService chatService, ChatPromptBuilder promptBuilder) {
 		this.aiChatService = aiChatService;
@@ -73,54 +86,89 @@ public class ChatStreamer {
 	 * 스트림을 시작한다. AI 호출과 저장은 별도 스레드에서 하고, 컨트롤러는 돌려받은 emitter를 그대로 응답으로 쓴다.
 	 */
 	public SseEmitter start(String userId, ChatService.PreparedTurn turn) {
+		// 한 사용자가 동시에 여러 스트림을 열어 전용 풀을 독차지하거나 같은 질문으로 AI를 여러 번 부르지 못하게,
+		// 사용자당 진행 중인 스트림은 1개로 제한한다(AI 호출 전에 거절). 서버 메모리 기준이라 서버를 늘리면 Redis 등이 필요하다
+		if (!inFlightUsers.add(userId)) {
+			throw new ApiException(ErrorCode.TOO_MANY_REQUESTS, "이미 진행 중인 대화가 있습니다. 응답이 끝난 뒤 다시 보내주세요.");
+		}
 		SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
-		AtomicBoolean closed = new AtomicBoolean(false);
-		// 클라이언트가 연결을 끊거나 시간이 지나면 닫힘 표시를 해서, 진행 중인 AI 호출이 다음 조각에서 중단되게 한다
-		emitter.onCompletion(() -> closed.set(true));
+		AtomicReference<StreamState> state = new AtomicReference<>(StreamState.OPEN);
+		// 클라이언트가 연결을 끊거나 시간이 지나면 저장 전(OPEN)일 때만 CLOSED로 바꿔서, 진행 중인 AI 호출이 다음 조각에서
+		// 중단되고 저장도 하지 않게 한다. 이미 저장을 시작했다면(WRITING) 바뀌지 않고 저장은 유지된다
+		emitter.onCompletion(() -> state.compareAndSet(StreamState.OPEN, StreamState.CLOSED));
 		emitter.onTimeout(() -> {
-			closed.set(true);
+			state.compareAndSet(StreamState.OPEN, StreamState.CLOSED);
 			emitter.complete();
 		});
-		emitter.onError(error -> closed.set(true));
+		emitter.onError(error -> state.compareAndSet(StreamState.OPEN, StreamState.CLOSED));
+		// 점유 해제는 여러 곳에서 불러도 한 번만 일어난다. 클라이언트는 done·error 이벤트를 받자마자 다음 메시지를 보낼 수
+		// 있으므로, 그 이벤트를 보내기 전에 해제한다(스트림이 완전히 끝난 뒤에 풀면 바로 다음 요청이 429를 받을 수 있다)
+		AtomicBoolean released = new AtomicBoolean(false);
+		Runnable release = () -> {
+			if (released.compareAndSet(false, true)) {
+				inFlightUsers.remove(userId);
+			}
+		};
 		try {
-			executor.execute(() -> run(emitter, closed, userId, turn));
+			executor.execute(() -> {
+				try {
+					run(emitter, state, release, userId, turn);
+				} finally {
+					release.run();
+				}
+			});
 		} catch (RejectedExecutionException e) {
 			// 동시에 진행 중인 스트림이 한도를 넘었다
+			release.run();
 			throw new ApiException(ErrorCode.AI_CHAT_FAILED);
 		}
 		return emitter;
 	}
 
-	private void run(SseEmitter emitter, AtomicBoolean closed, String userId, ChatService.PreparedTurn turn) {
+	private void run(SseEmitter emitter, AtomicReference<StreamState> state, Runnable release, String userId,
+		ChatService.PreparedTurn turn) {
 		ChatReply reply = null;
 		try {
 			reply = aiChatService.stream(promptBuilder.systemPrompt(), turn.turns(),
-				piece -> send(emitter, closed, "token", new TokenEvent(piece)));
-			if (closed.get()) {
-				// 끝까지 받기 전에 클라이언트가 떠났다: 대화에 저장하지 않는다(받은 응답을 사용자가 보지 못했다)
+				piece -> send(emitter, state, "token", new TokenEvent(piece)));
+			ChatMessageResponse saved;
+			try {
+				// 저장 직전(잠금을 얻은 뒤)에 OPEN → WRITING을 한 번에 시도한다. 종료 알림이 먼저 CLOSED로 바꿨다면
+				// 실패해서 아무것도 저장하지 않는다. 이긴 쪽이 정해지면 그 뒤의 종료는 저장 여부에 영향을 주지 않는다
+				saved = chatService.commit(userId, turn, reply,
+					() -> state.compareAndSet(StreamState.OPEN, StreamState.WRITING));
+			} catch (ChatStreamAbortedException e) {
+				// 응답을 끝까지 받았지만 사용자가 떠나서 저장하지 않았다. 토큰은 이미 썼으므로 사용량은 남긴다
+				log.info("꼬리 질문 저장 전 연결 종료로 저장하지 않음: answerId={}", turn.answerId());
+				recordUsageQuietly(turn.answerId(), reply.usage());
 				return;
 			}
-			ChatMessageResponse saved = chatService.commit(userId, turn, reply);
-			send(emitter, closed, "done", saved);
-			emitter.complete();
+			release.run();
+			try {
+				send(emitter, state, "done", saved);
+				emitter.complete();
+			} catch (ChatStreamAbortedException e) {
+				// 저장은 끝났고 알리지 못했을 뿐이다. 저장을 되돌리지 않으며 대화 기록 조회로 확인할 수 있다
+				log.info("꼬리 질문 저장됨, 완료 이벤트 전달 실패: answerId={}", turn.answerId());
+			}
 		} catch (ChatStreamAbortedException e) {
-			// 클라이언트가 연결을 끊었다. 저장하지 않았고(또는 이미 저장됐다면 대화 기록 조회로 확인할 수 있다) 조용히 끝낸다
+			// AI 응답을 받는 도중 클라이언트가 연결을 끊었다. 저장하지 않았고 조용히 끝낸다
 			log.info("꼬리 질문 스트림 중단(클라이언트 연결 종료): answerId={}", turn.answerId());
 		} catch (ApiException e) {
 			// 저장 단계의 충돌(CHAT_CONFLICT) 등. AI는 이미 호출해서 토큰을 썼으므로 사용량은 남긴다
 			if (reply != null) {
 				recordUsageQuietly(turn.answerId(), reply.usage());
 			}
-			fail(emitter, e.getErrorCode(), e.getMessage());
+			fail(emitter, release, e.getErrorCode(), e.getMessage());
 		} catch (AiFeedbackException e) {
 			// 답변 원문·AI 응답·키가 로그에 남지 않도록 고정 문구와 원인 예외의 클래스 이름만 기록한다
 			log.warn("꼬리 질문 AI 호출 실패: answerId={}, reason={}, cause={}", turn.answerId(), e.getMessage(),
 				FeedbackAnalysisService.causeChain(e));
 			recordUsageQuietly(turn.answerId(), e.getUsage());
-			fail(emitter, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
+			fail(emitter, release, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
 		} catch (RuntimeException e) {
 			log.error("꼬리 질문 처리 중 예상 밖의 오류: answerId={}, error={}", turn.answerId(), e.getClass().getSimpleName());
-			fail(emitter, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
+			fail(emitter, release, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
 		}
 	}
 
@@ -138,7 +186,8 @@ public class ChatStreamer {
 	}
 
 	// 스트림이 시작된 뒤의 실패는 error 이벤트로 알리고 닫는다
-	private void fail(SseEmitter emitter, ErrorCode code, String message) {
+	private void fail(SseEmitter emitter, Runnable release, ErrorCode code, String message) {
+		release.run();
 		try {
 			emitter.send(SseEmitter.event().name("error")
 				.data(new ErrorEvent(code.name(), message), MediaType.APPLICATION_JSON));
@@ -152,15 +201,16 @@ public class ChatStreamer {
 		}
 	}
 
-	// 닫힌 연결에 보내려 하면 ChatStreamAbortedException으로 AI 호출을 즉시 끊는다
-	private void send(SseEmitter emitter, AtomicBoolean closed, String name, Object data) {
-		if (closed.get()) {
+	// 저장 전에 닫힌 연결에 보내려 하면 ChatStreamAbortedException으로 AI 호출을 즉시 끊는다.
+	// 저장을 시작한 뒤(WRITING)에는 닫힘 표시가 없어도 보내 보고, 실패하면 전달 실패로만 다룬다
+	private void send(SseEmitter emitter, AtomicReference<StreamState> state, String name, Object data) {
+		if (state.get() == StreamState.CLOSED) {
 			throw new ChatStreamAbortedException("연결이 이미 닫혔습니다.", null);
 		}
 		try {
 			emitter.send(SseEmitter.event().name(name).data(data, MediaType.APPLICATION_JSON));
 		} catch (IOException | IllegalStateException e) {
-			closed.set(true);
+			state.compareAndSet(StreamState.OPEN, StreamState.CLOSED);
 			throw new ChatStreamAbortedException("이벤트를 보내지 못했습니다.", e);
 		}
 	}

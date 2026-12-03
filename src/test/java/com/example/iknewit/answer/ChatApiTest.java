@@ -1,6 +1,7 @@
 package com.example.iknewit.answer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -18,10 +19,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.example.iknewit.ai.AiChatService;
 import com.example.iknewit.ai.AiFeedbackException;
 import com.example.iknewit.ai.ChatReply;
+import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.ChatTurn;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.auth.jwt.JwtProvider;
 import com.example.iknewit.common.LevelType;
+import com.example.iknewit.common.exception.ApiException;
+import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.question.Question;
 import com.example.iknewit.question.QuestionRepository;
 import com.example.iknewit.question.QuestionSource;
@@ -40,6 +44,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -78,6 +83,8 @@ class ChatApiTest {
 	AnswerFeedbackItemRepository itemRepository;
 	@Autowired
 	ChatMessageRepository chatMessageRepository;
+	@Autowired
+	ChatService chatService;
 	@Autowired
 	JwtProvider jwtProvider;
 	@Autowired
@@ -587,41 +594,131 @@ class ChatApiTest {
 	// ---------- 동시 요청 ----------
 
 	@Test
-	void 같은_답변에_동시에_시작_요청이_와도_대화는_한_번만_시작되고_진_쪽은_CHAT_CONFLICT다() throws Exception {
+	void 같은_사용자가_진행_중인_스트림이_있을_때_보낸_요청은_AI를_부르기_전에_429로_거절한다() throws Exception {
 		User user = saveUser();
 		Answer answer = saveAnswer(user);
-		// 두 요청이 모두 AI 호출까지 들어간 뒤에 저장을 시작하도록 맞춘다(둘 다 "대화가 비어 있다"고 보고 준비를 마친 상태)
-		CountDownLatch bothCalling = new CountDownLatch(2);
-		when(aiChatService.stream(anyString(), anyList(), any())).thenAnswer(invocation -> {
-			bothCalling.countDown();
-			bothCalling.await(10, TimeUnit.SECONDS);
+		CountDownLatch firstCalling = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		doAnswer(invocation -> {
+			firstCalling.countDown();
+			release.await(10, TimeUnit.SECONDS);
 			Consumer<String> onText = invocation.getArgument(2);
 			onText.accept("첫 꼬리 질문");
 			return new ChatReply("첫 꼬리 질문", new TokenUsage(800, 120));
-		});
+		}).when(aiChatService).stream(anyString(), anyList(), any());
 
-		ExecutorService pool = Executors.newFixedThreadPool(2);
+		ExecutorService pool = Executors.newSingleThreadExecutor();
 		try {
-			List<Future<List<Event>>> futures = new ArrayList<>();
-			for (int i = 0; i < 2; i++) {
-				futures.add(pool.submit(() -> events(chat(user, answer.getId(), null))));
-			}
-			List<Event> all = new ArrayList<>();
-			for (Future<List<Event>> future : futures) {
-				all.addAll(future.get(30, TimeUnit.SECONDS));
-			}
+			Future<List<Event>> first = pool.submit(() -> events(chat(user, answer.getId(), null)));
+			// 첫 요청이 AI 호출 안에서 진행 중일 때 같은 사용자가 또 보낸다
+			assertThat(firstCalling.await(10, TimeUnit.SECONDS)).isTrue();
+			MvcResult second = chat(user, answer.getId(), null);
 
-			assertThat(all.stream().filter(e -> e.name().equals("done"))).hasSize(1);
-			List<Event> errors = all.stream().filter(e -> e.name().equals("error")).toList();
-			assertThat(errors).hasSize(1);
-			assertThat(errors.get(0).field("$.code")).isEqualTo("CHAT_CONFLICT");
+			assertThat(second.getResponse().getStatus()).isEqualTo(429);
+			assertThat(second.getResponse().getContentType()).startsWith("application/json");
+			assertThat((String) JsonPath.read(second.getResponse().getContentAsString(StandardCharsets.UTF_8),
+				"$.error.code")).isEqualTo("TOO_MANY_REQUESTS");
+
+			release.countDown();
+			assertThat(first.get(30, TimeUnit.SECONDS)).extracting(Event::name).contains("done");
 		} finally {
+			release.countDown();
 			pool.shutdownNow();
 		}
-		// 첫 꼬리 질문이 두 번 저장되지 않는다. 두 번 모두 AI를 호출해 토큰을 썼으므로 사용량은 둘 다 남는다
+		// 거절된 요청은 AI를 부르지 않았고 첫 요청만 한 번 저장·기록됐다
+		verify(aiChatService, times(1)).stream(anyString(), anyList(), any());
 		assertThat(saved(answer)).hasSize(1);
-		assertThat(usageLogs(answer)).isEqualTo(2L);
-		verify(aiChatService, times(2)).stream(anyString(), anyList(), any());
+		assertThat(usageLogs(answer)).isEqualTo(1L);
+
+		// 끝나면 점유가 풀려서 같은 사용자가 다시 보낼 수 있다
+		aiReplies("다음 질문");
+		assertThat(events(send(user, answer.getId(), "내 답입니다"))).extracting(Event::name).contains("done");
+	}
+
+	@Test
+	void 다른_사용자의_스트림이_진행_중이어도_막히지_않는다() throws Exception {
+		User slowUser = saveUser();
+		Answer slowAnswer = saveAnswer(slowUser);
+		User otherUser = saveUser();
+		Answer otherAnswer = saveAnswer(otherUser);
+		CountDownLatch slowCalling = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		AtomicInteger calls = new AtomicInteger();
+		doAnswer(invocation -> {
+			Consumer<String> onText = invocation.getArgument(2);
+			if (calls.incrementAndGet() == 1) {
+				slowCalling.countDown();
+				release.await(10, TimeUnit.SECONDS);
+			}
+			onText.accept("질문");
+			return new ChatReply("질문", new TokenUsage(800, 120));
+		}).when(aiChatService).stream(anyString(), anyList(), any());
+
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		try {
+			Future<List<Event>> slow = pool.submit(() -> events(chat(slowUser, slowAnswer.getId(), null)));
+			assertThat(slowCalling.await(10, TimeUnit.SECONDS)).isTrue();
+
+			assertThat(events(chat(otherUser, otherAnswer.getId(), null))).extracting(Event::name).contains("done");
+
+			release.countDown();
+			assertThat(slow.get(30, TimeUnit.SECONDS)).extracting(Event::name).contains("done");
+		} finally {
+			release.countDown();
+			pool.shutdownNow();
+		}
+	}
+
+	// 사용자당 1개 제한이 있어도, 서버가 여러 대일 때를 대비해 저장 단계의 충돌 검사는 그대로 동작해야 한다
+	@Test
+	void 준비한_뒤_다른_요청이_먼저_대화를_바꾸면_저장은_CHAT_CONFLICT다() {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		ChatService.PreparedTurn turn = chatService.prepare(user.getId(), answer.getId(), null);
+		// 그사이 다른 요청이 첫 꼬리 질문을 먼저 저장했다
+		saveHistory(answer, 0);
+
+		assertThatThrownBy(() -> chatService.commit(user.getId(), turn,
+			new ChatReply("첫 꼬리 질문", new TokenUsage(800, 120)), () -> true))
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CHAT_CONFLICT));
+		assertThat(saved(answer)).hasSize(1);
+	}
+
+	// ---------- 종료와 저장의 경합 ----------
+
+	@Test
+	void 저장_직전에_종료가_확정되어_있으면_아무것도_저장하지_않는다() {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		saveHistory(answer, 0);
+		ChatService.PreparedTurn turn = chatService.prepare(user.getId(), answer.getId(), "내 답입니다");
+
+		assertThatThrownBy(() -> chatService.commit(user.getId(), turn,
+			new ChatReply("다음 질문", new TokenUsage(800, 120)), () -> false))
+			.isInstanceOf(ChatStreamAbortedException.class);
+
+		// 사용자 메시지도 AI 메시지도 저장되지 않는다. 사용량은 호출한 쪽(ChatStreamer)이 따로 남긴다
+		assertThat(saved(answer)).hasSize(1);
+		assertThat(usageLogs(answer)).isZero();
+	}
+
+	@Test
+	void 저장을_시작하도록_허락받으면_사용자_메시지와_AI_메시지를_함께_저장한다() {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		saveHistory(answer, 0);
+		ChatService.PreparedTurn turn = chatService.prepare(user.getId(), answer.getId(), "내 답입니다");
+		AtomicInteger claims = new AtomicInteger();
+
+		chatService.commit(user.getId(), turn, new ChatReply("다음 질문", new TokenUsage(800, 120)), () -> {
+			claims.incrementAndGet();
+			return true;
+		});
+
+		assertThat(claims).hasValue(1);
+		assertThat(saved(answer)).extracting(ChatMessage::getRole)
+			.containsExactly(ChatRole.ASSISTANT, ChatRole.USER, ChatRole.ASSISTANT);
+		assertThat(usageLogs(answer)).isEqualTo(1L);
 	}
 
 	// ---------- 비동기 디스패치와 보안 ----------

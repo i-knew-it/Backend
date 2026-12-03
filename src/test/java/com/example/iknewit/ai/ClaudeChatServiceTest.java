@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -116,6 +117,18 @@ class ClaudeChatServiceTest {
 				assertThat(e.getMessage()).doesNotContain("연결 끊김");
 			});
 		assertThat(pieces.size()).isLessThanOrEqualTo(1);
+	}
+
+	@Test
+	void 사용량을_받은_뒤에_실패하면_그_사용량을_예외에_담는다() {
+		// 사용량이 담긴 조각을 먼저 받고, 잠시 뒤 오류가 오는 응답(오류가 먼저 전달되는 Reactor 동작을 피하려고 지연시킨다)
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.concat(
+			Flux.just(lastChunk("안녕", 900, 40)),
+			Flux.<ChatResponse>error(new IllegalStateException("연결 끊김")).delaySubscription(Duration.ofMillis(300))));
+
+		assertThatThrownBy(() -> service.stream("시스템", turns, piece -> { }))
+			.isInstanceOfSatisfying(AiFeedbackException.class,
+				e -> assertThat(e.getUsage()).isEqualTo(new TokenUsage(900, 40)));
 	}
 
 	@Test

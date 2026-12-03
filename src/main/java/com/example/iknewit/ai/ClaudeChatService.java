@@ -67,8 +67,9 @@ public class ClaudeChatService implements AiChatService {
 			// onText가 던진 예외(클라이언트 연결 끊김 등)는 AI 호출 실패와 구분해서 그대로 전달한다
 			throw e;
 		} catch (RuntimeException e) {
-			// 호출이 중간에 실패했다. 토큰 사용량은 마지막에 오는 경우가 많아 알 수 없다
-			throw new AiFeedbackException("AI 호출에 실패했습니다.", e, null);
+			// 호출이 중간에 실패했다. 사용량은 마지막 조각에 오는 경우가 많아 아직 못 받았을 수 있다(그러면 null).
+			// 이미 받았다면 토큰은 쓴 것이므로 함께 담아서 비용이 기록되게 한다
+			throw new AiFeedbackException("AI 호출에 실패했습니다.", e, usage);
 		}
 		if (text.toString().isBlank()) {
 			// 호출은 성공했는데 쓸 수 있는 응답이 없다: 토큰은 이미 썼다

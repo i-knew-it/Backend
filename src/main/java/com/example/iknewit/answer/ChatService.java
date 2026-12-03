@@ -6,6 +6,7 @@ import com.example.iknewit.ai.AiUsageLog;
 import com.example.iknewit.ai.AiUsageLogRepository;
 import com.example.iknewit.ai.ChatPromptBuilder;
 import com.example.iknewit.ai.ChatReply;
+import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.ChatTurn;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.answer.dto.ChatHistoryResponse;
@@ -18,6 +19,7 @@ import com.example.iknewit.user.UserRepository;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -125,9 +127,12 @@ public class ChatService {
 	 * 호출이 실패하면 아무것도 저장하지 않으므로 사용자는 같은 메시지를 그대로 다시 보낼 수 있다.
 	 * 답변 행을 잠근 뒤 "준비할 때 본 마지막 메시지가 아직 마지막인지" 확인해서, 같은 답변에 동시에 온 요청이
 	 * 서로의 대화를 덮어쓰거나 한도를 넘기지 못하게 한다(나중에 저장하려는 쪽은 409 CHAT_CONFLICT).
+	 * claimWrite는 잠금을 얻고 검증을 마친 뒤, 첫 저장 직전에 한 번 호출된다. false를 돌려주면(받는 쪽이 이미 종료됨)
+	 * 아무것도 저장하지 않고 {@link ChatStreamAbortedException}을 던진다. true를 돌려준 뒤에는 저장이 유지된다.
+	 * 종료 알림과 쓰기 시작이 같은 원자적 전환(CAS)을 두고 겨루므로, 종료가 쓰기 전에 확정되면 저장되지 않는 것이 보장된다.
 	 */
 	@Transactional
-	public ChatMessageResponse commit(String userId, PreparedTurn turn, ChatReply reply) {
+	public ChatMessageResponse commit(String userId, PreparedTurn turn, ChatReply reply, BooleanSupplier claimWrite) {
 		requireActiveUser(userId);
 		Answer answer = answerRepository.findByIdForUpdate(turn.answerId())
 			.filter(found -> found.getUserId().equals(userId))
@@ -136,6 +141,10 @@ public class ChatService {
 			.map(ChatMessage::getId).orElse(null);
 		if (!Objects.equals(lastMessageId, turn.expectedLastMessageId())) {
 			throw new ApiException(ErrorCode.CHAT_CONFLICT);
+		}
+
+		if (!claimWrite.getAsBoolean()) {
+			throw new ChatStreamAbortedException("저장하기 전에 연결이 종료되었습니다.", null);
 		}
 
 		// 사용자 메시지를 먼저 저장해서 ULID(저장 순서)가 사용자 → AI 순서가 되게 한다
