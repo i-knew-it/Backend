@@ -601,7 +601,10 @@ class ChatApiTest {
 		CountDownLatch release = new CountDownLatch(1);
 		doAnswer(invocation -> {
 			firstCalling.countDown();
-			release.await(10, TimeUnit.SECONDS);
+			// 제한 시간 안에 풀리지 않았다면 정상 응답을 내지 않고 실패시킨다(진행 중 상태가 유지됐다는 검증이 무의미해지므로)
+			if (!release.await(10, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("첫 스트림이 제때 풀리지 않았습니다.");
+			}
 			Consumer<String> onText = invocation.getArgument(2);
 			onText.accept("첫 꼬리 질문");
 			return new ChatReply("첫 꼬리 질문", new TokenUsage(800, 120));
@@ -648,7 +651,10 @@ class ChatApiTest {
 			Consumer<String> onText = invocation.getArgument(2);
 			if (calls.incrementAndGet() == 1) {
 				slowCalling.countDown();
-				release.await(10, TimeUnit.SECONDS);
+				// 제한 시간 안에 풀리지 않았다면 정상 응답을 내지 않고 실패시킨다(다른 사용자의 요청이 끝난 뒤에만 풀린다)
+				if (!release.await(10, TimeUnit.SECONDS)) {
+					throw new IllegalStateException("느린 스트림이 제때 풀리지 않았습니다.");
+				}
 			}
 			onText.accept("질문");
 			return new ChatReply("질문", new TokenUsage(800, 120));

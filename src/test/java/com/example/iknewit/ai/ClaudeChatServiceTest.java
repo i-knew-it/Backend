@@ -17,6 +17,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -36,10 +37,25 @@ class ClaudeChatServiceTest {
 		return ChatResponse.builder().generations(List.of(new Generation(new AssistantMessage(text)))).build();
 	}
 
+	// 정상 종료(end_turn)와 사용량을 담은 마지막 조각
 	private ChatResponse lastChunk(String text, int promptTokens, int completionTokens) {
+		return lastChunk(text, promptTokens, completionTokens, "end_turn");
+	}
+
+	// 종료 사유를 지정한 마지막 조각(실제 호출에서 확인: 마지막 조각에만 종료 사유와 사용량이 온다)
+	private ChatResponse lastChunk(String text, int promptTokens, int completionTokens, String finishReason) {
 		return ChatResponse.builder()
-			.generations(List.of(new Generation(new AssistantMessage(text))))
+			.generations(List.of(new Generation(new AssistantMessage(text),
+				ChatGenerationMetadata.builder().finishReason(finishReason).build())))
 			.metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(promptTokens, completionTokens)).build())
+			.build();
+	}
+
+	// 정상 종료(end_turn)이지만 사용량은 없는 마지막 조각
+	private ChatResponse endChunk(String text) {
+		return ChatResponse.builder()
+			.generations(List.of(new Generation(new AssistantMessage(text),
+				ChatGenerationMetadata.builder().finishReason("end_turn").build())))
 			.build();
 	}
 
@@ -89,9 +105,38 @@ class ClaudeChatServiceTest {
 
 	@Test
 	void 응답에_사용량이_없으면_usage는_null이다() {
-		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chunk("본문")));
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(endChunk("본문")));
 
 		assertThat(service.stream("시스템", turns, piece -> { }).usage()).isNull();
+	}
+
+	@Test
+	void 정상_종료_사유_stop_sequence도_받아들인다() {
+		when(chatModel.stream(any(Prompt.class)))
+			.thenReturn(Flux.just(chunk("본"), lastChunk("문", 10, 5, "stop_sequence")));
+
+		assertThat(service.stream("시스템", turns, piece -> { }).text()).isEqualTo("본문");
+	}
+
+	@Test
+	void 토큰_한도로_잘린_응답은_실패로_보고_이미_쓴_토큰을_담는다() {
+		when(chatModel.stream(any(Prompt.class)))
+			.thenReturn(Flux.just(chunk("잘린 "), lastChunk("응답", 900, 2048, "max_tokens")));
+
+		assertThatThrownBy(() -> service.stream("시스템", turns, piece -> { }))
+			.isInstanceOfSatisfying(AiFeedbackException.class, e -> {
+				assertThat(e.getUsage()).isEqualTo(new TokenUsage(900, 2048));
+				assertThat(e.getMessage()).contains("max_tokens");
+			});
+	}
+
+	@Test
+	void 종료_신호_없이_스트림이_끝나면_실패로_보고_받은_사용량을_담는다() {
+		// 종료 사유가 없는 조각만 오고 정상적으로 끝난 것처럼 완료되는 스트림(중간에 끊긴 경우)
+		when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(chunk("반쯤 온 "), chunk("응답")));
+
+		assertThatThrownBy(() -> service.stream("시스템", turns, piece -> { }))
+			.isInstanceOfSatisfying(AiFeedbackException.class, e -> assertThat(e.getUsage()).isNull());
 	}
 
 	@Test

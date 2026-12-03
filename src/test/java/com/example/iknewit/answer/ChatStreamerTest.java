@@ -1,11 +1,14 @@
 package com.example.iknewit.answer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -16,15 +19,16 @@ import com.example.iknewit.ai.ChatReply;
 import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.answer.dto.ChatMessageResponse;
+import java.io.IOException;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * 스트림 진행 중 실패했을 때 이미 쓴 토큰의 사용량이 한 번만 기록되는지 검증한다. DB 없이 가짜 서비스로 확인한다
- * (실제 저장·SSE 동작은 ChatApiTest).
+ * 스트림 진행 중 실패했을 때 이미 쓴 토큰의 사용량이 정확히 한 번만(또는 기록할 값이 없으면 한 번도) 기록되는지 검증한다.
+ * DB 없이 가짜 서비스로 확인한다(실제 저장·SSE 동작은 ChatApiTest). 모든 검증은 스트림 작업이 끝난 뒤에 한다.
  */
 class ChatStreamerTest {
 
@@ -46,14 +50,29 @@ class ChatStreamerTest {
 		streamer.shutdown();
 	}
 
+	// 스트림을 시작하고 작업이 끝날 때까지 기다린다: AI가 호출된 것을 확인(작업이 시작됨)한 뒤, 처리 중인 작업이 0이 될 때까지
+	private void runToCompletion(SseEmitter emitter) throws Exception {
+		streamer.start("user-1", turn, emitter);
+		verify(aiChatService, timeout(5000)).stream(anyString(), anyList(), any());
+		long deadline = System.currentTimeMillis() + 5000;
+		while (streamer.activeStreams() > 0 && System.currentTimeMillis() < deadline) {
+			Thread.sleep(10);
+		}
+		assertThat(streamer.activeStreams()).as("스트림 작업이 5초 안에 끝나야 한다").isZero();
+	}
+
+	private void runToCompletion() throws Exception {
+		runToCompletion(new SseEmitter(60_000L));
+	}
+
 	@Test
-	void 사용량을_받은_뒤_스트림이_중단되면_그_사용량을_한_번_기록한다() {
+	void 사용량을_받은_뒤_스트림이_중단되면_그_사용량을_한_번_기록한다() throws Exception {
 		when(aiChatService.stream(anyString(), anyList(), any()))
 			.thenThrow(new ChatStreamAbortedException("연결 종료", null, USAGE));
 
-		streamer.start("user-1", turn);
+		runToCompletion();
 
-		verify(chatService, timeout(5000)).recordUsage("answer-1", USAGE);
+		verify(chatService, times(1)).recordUsage("answer-1", USAGE);
 		verify(chatService, never()).commit(any(), any(), any(), any());
 	}
 
@@ -62,50 +81,36 @@ class ChatStreamerTest {
 		when(aiChatService.stream(anyString(), anyList(), any()))
 			.thenThrow(new ChatStreamAbortedException("연결 종료", null));
 
-		streamer.start("user-1", turn);
+		runToCompletion();
 
-		// 스레드가 끝난 뒤에도 기록이 없음을 확인하려고, 같은 사용자의 다음 요청이 받아들여질 때까지(점유 해제) 기다린다
-		waitUntilFree("user-1");
 		verify(chatService, never()).recordUsage(any(), any());
+		verify(chatService, never()).commit(any(), any(), any(), any());
 	}
 
 	@Test
-	void 응답을_다_받은_뒤_저장이_예외로_실패하면_사용량을_한_번_기록한다() {
+	void 응답을_다_받은_뒤_저장이_예외로_실패하면_사용량을_한_번_기록한다() throws Exception {
 		when(aiChatService.stream(anyString(), anyList(), any())).thenReturn(new ChatReply("응답", USAGE));
 		when(chatService.commit(eq("user-1"), eq(turn), any(), any())).thenThrow(new IllegalStateException("DB 오류"));
 
-		streamer.start("user-1", turn);
+		runToCompletion();
 
-		verify(chatService, timeout(5000)).recordUsage("answer-1", USAGE);
+		verify(chatService, times(1)).commit(eq("user-1"), eq(turn), any(), any());
+		verify(chatService, times(1)).recordUsage("answer-1", USAGE);
 	}
 
 	@Test
-	void 저장이_끝난_뒤의_실패에서는_사용량을_다시_기록하지_않는다() throws Exception {
+	void 저장이_끝난_뒤_완료_이벤트_전송이_실패해도_사용량을_다시_기록하지_않는다() throws Exception {
 		when(aiChatService.stream(anyString(), anyList(), any())).thenReturn(new ChatReply("응답", USAGE));
-		// 저장은 성공한다(사용량은 commit 안에서 기록되므로 여기서는 호출하지 않는다)
-		when(chatService.commit(eq("user-1"), eq(turn), any(), any()))
-			.thenReturn(mock(ChatMessageResponse.class, Mockito.RETURNS_DEFAULTS));
+		// 저장은 성공한다(사용량은 commit 안에서 기록되므로 ChatStreamer는 기록하지 않아야 한다)
+		when(chatService.commit(eq("user-1"), eq(turn), any(), any())).thenReturn(mock(ChatMessageResponse.class));
+		// 저장 뒤에 보내는 done 이벤트만 실패한다(클라이언트가 이미 떠난 상황)
+		SseEmitter emitter = mock(SseEmitter.class);
+		doThrow(new IOException("연결 끊김")).when(emitter).send(any(SseEmitter.SseEventBuilder.class));
 
-		// emitter가 컨테이너에 연결되지 않은 상태라 전달은 실패할 수 있다. 어떤 경우든 저장 뒤라서 기록하지 않아야 한다
-		streamer.start("user-1", turn);
+		runToCompletion(emitter);
 
-		waitUntilFree("user-1");
+		verify(chatService, times(1)).commit(eq("user-1"), eq(turn), any(), any());
+		verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
 		verify(chatService, never()).recordUsage(any(), any());
-	}
-
-	// 같은 사용자의 스트림 점유가 풀릴 때까지(= run이 끝날 때까지) 기다린다
-	private void waitUntilFree(String userId) throws Exception {
-		long deadline = System.currentTimeMillis() + 5000;
-		while (System.currentTimeMillis() < deadline) {
-			try {
-				streamer.start(userId, turn);
-				// 시작이 받아들여졌다 = 이전 스트림이 끝나 점유가 풀렸다. 이 호출이 만든 스트림도 끝나도록 잠시 기다린다
-				Thread.sleep(200);
-				return;
-			} catch (com.example.iknewit.common.exception.ApiException e) {
-				Thread.sleep(20);
-			}
-		}
-		throw new AssertionError("스트림이 5초 안에 끝나지 않았습니다.");
 	}
 }

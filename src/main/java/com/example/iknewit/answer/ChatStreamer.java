@@ -82,16 +82,27 @@ public class ChatStreamer {
 		executor.shutdown();
 	}
 
+	// 지금 처리 중인 스트림 작업 수. 테스트가 작업이 모두 끝났는지 확인하는 용도
+	int activeStreams() {
+		return executor.getActiveCount();
+	}
+
 	/**
 	 * 스트림을 시작한다. AI 호출과 저장은 별도 스레드에서 하고, 컨트롤러는 돌려받은 emitter를 그대로 응답으로 쓴다.
 	 */
 	public SseEmitter start(String userId, ChatService.PreparedTurn turn) {
+		return start(userId, turn, new SseEmitter(STREAM_TIMEOUT_MS));
+	}
+
+	/**
+	 * 테스트에서 전송 실패 같은 상황을 만들 수 있도록 emitter를 받는 시작 지점. 운영 코드는 위 메서드만 쓴다.
+	 */
+	SseEmitter start(String userId, ChatService.PreparedTurn turn, SseEmitter emitter) {
 		// 한 사용자가 동시에 여러 스트림을 열어 전용 풀을 독차지하거나 같은 질문으로 AI를 여러 번 부르지 못하게,
 		// 사용자당 진행 중인 스트림은 1개로 제한한다(AI 호출 전에 거절). 서버 메모리 기준이라 서버를 늘리면 Redis 등이 필요하다
 		if (!inFlightUsers.add(userId)) {
 			throw new ApiException(ErrorCode.TOO_MANY_REQUESTS, "이미 진행 중인 대화가 있습니다. 응답이 끝난 뒤 다시 보내주세요.");
 		}
-		SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
 		AtomicReference<StreamState> state = new AtomicReference<>(StreamState.OPEN);
 		// 클라이언트가 연결을 끊거나 시간이 지나면 저장 전(OPEN)일 때만 CLOSED로 바꿔서, 진행 중인 AI 호출이 다음 조각에서
 		// 중단되고 저장도 하지 않게 한다. 이미 저장을 시작했다면(WRITING) 바뀌지 않고 저장은 유지된다

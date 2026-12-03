@@ -45,13 +45,15 @@ public class ChatController {
 			+ "error({\"code\",\"message\"}) 세 가지입니다. 브라우저의 EventSource는 POST를 지원하지 않으므로 fetch로 스트림을 읽어야 합니다. "
 			+ "**대화를 시작하는 첫 호출(저장된 메시지가 없을 때)은 content를 생략할 수 있고, 그러면 AI가 먼저 첫 꼬리 질문을 합니다**"
 			+ "(보내더라도 쓰지 않습니다). 이후 호출은 content가 필요합니다(1~500자). 답변당 사용자 메시지는 5개까지입니다. "
-			+ "AI 호출이 실패하면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 됩니다. "
-			+ "스트림이 시작되기 전의 오류(400/401/403/409)는 일반 JSON 에러 응답이고, 시작된 뒤의 오류는 error 이벤트입니다.")
+			+ "AI 호출이 실패하거나 저장이 시작되기 전에 연결이 끊기면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 됩니다. "
+			+ "다만 응답을 모두 받은 직후에 끊기면 응답을 못 받았어도 저장됐을 수 있으니, 다시 보내기 전에 GET으로 대화 기록을 확인하세요(그대로 재전송하면 중복 저장되어 5개 한도를 더 씁니다). "
+			+ "사용자당 진행 중인 스트림은 1개입니다. 스트림이 시작되기 전의 오류(400/401/403/409/429/503)는 일반 JSON 에러 응답이고, 시작된 뒤의 오류는 error 이벤트입니다.")
 	@ApiResponse(responseCode = "200", description = "스트림 시작 (text/event-stream)")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(첫 호출 이후의 빈 메시지, 500자 초과)")
 	@ApiResponse(responseCode = "403", description = "FORBIDDEN(내 답변이 아니거나 없는·삭제된 답변)")
 	@ApiResponse(responseCode = "409", description = "FEEDBACK_NOT_READY(피드백이 아직 COMPLETED가 아님), CHAT_LIMIT_EXCEEDED(사용자 메시지 5개 소진)")
-	@ApiResponse(responseCode = "503", description = "AI_CHAT_FAILED(동시에 진행 중인 대화가 너무 많음)")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS(이 사용자의 스트림이 이미 진행 중. 응답이 끝난 뒤 다시 보내면 됨)")
+	@ApiResponse(responseCode = "503", description = "AI_CHAT_FAILED(서버 전체의 동시 스트림 한도 초과. 잠시 뒤 다시 시도)")
 	@PostMapping
 	public ResponseEntity<SseEmitter> send(@AuthenticationPrincipal String userId, @PathVariable String answerId,
 		@RequestBody(required = false) ChatRequest request) {
