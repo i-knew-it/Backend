@@ -35,13 +35,13 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	 * 바뀐 행 수(1 또는 0)로 "이 분석이 아직 이 답변의 주인인지"를 알 수 있다.
 	 * 조건 없이 덮어쓰면 오래된 작업이 다른 작업이 이미 남긴 결과(COMPLETED/FAILED)를 되돌릴 수 있고, 상태만 확인하면
 	 * 복구 → 재시도로 새 시도(같은 PENDING)가 시작된 뒤에 늦게 끝난 이전 시도가 새 시도의 상태를 바꿔 버린다.
-	 * 시도 번호(feedback_retry_count)는 재시도를 선점할 때만 올라가므로 시도마다 다르다. 엔티티를 읽어 덮어쓰지 않고
+	 * 시도 번호(feedback_attempt)는 재시도를 선점할 때와 답변을 수정할 때 올라가므로 시도마다 다르다. 엔티티를 읽어 덮어쓰지 않고
 	 * 한 컬럼만 갱신하므로 다른 변경(학습 완료 처리 등)과도 충돌하지 않는다.
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("update Answer a set a.feedbackStatus = :to "
-		+ "where a.id = :id and a.feedbackRetryCount = :attempt and a.feedbackStatus = :from")
+		+ "where a.id = :id and a.feedbackAttempt = :attempt and a.feedbackStatus = :from")
 	int transitionFeedbackStatus(@Param("id") String id, @Param("attempt") int attempt,
 		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to);
 
@@ -53,12 +53,25 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1, "
-		+ "a.feedbackRequestedAt = :now "
+		+ "a.feedbackAttempt = a.feedbackAttempt + 1, a.feedbackRequestedAt = :now "
 		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null "
 		+ "and a.feedbackStatus = :from and a.feedbackRetryCount < :maxRetries")
 	int claimFeedbackRetry(@Param("id") String id, @Param("userId") String userId,
 		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to, @Param("maxRetries") int maxRetries,
 		@Param("now") Instant now);
+
+	/**
+	 * 답변 내용을 새 내용으로 바꾸고 피드백을 처음부터 다시 시작한다: 상태를 to(PENDING)로, 시도 번호를 +1(옛 내용으로
+	 * 돌던 분석이 늦게 끝나도 결과를 기록하지 못하게), 분석 요청 시각을 now로, 피드백 확인 시각을 비운다.
+	 * 재시도 횟수는 건드리지 않는다. 학습을 이미 완료한 답변(completed)은 바꾸지 않고 0을 돌려준다.
+	 */
+	@Transactional
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update Answer a set a.content = :content, a.feedbackStatus = :to, a.feedbackAttempt = a.feedbackAttempt + 1, "
+		+ "a.feedbackRequestedAt = :now, a.feedbackViewedAt = null, a.updatedAt = :now "
+		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null and a.status <> :completed")
+	int reviseContent(@Param("id") String id, @Param("userId") String userId, @Param("content") String content,
+		@Param("to") FeedbackStatus to, @Param("completed") AnswerStatus completed, @Param("now") Instant now);
 
 	/**
 	 * 분석 요청 시각이 cutoff보다 오래된 from(PENDING) 답변을 to(FAILED)로 바꾼다. 서버 재시작 등으로 분석이 끊겨

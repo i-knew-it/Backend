@@ -256,7 +256,8 @@ class FeedbackAnalysisServiceTest {
 	// 복구 → 재시도가 일어난 것과 같은 DB 상태: 분석 요청 시도 번호가 1 올라가고 PENDING이 된다
 	private void supersedeWithRetry(Answer answer) {
 		jdbcTemplate.update("update answers set feedback_status = 'PENDING'::feedback_status, "
-			+ "feedback_retry_count = feedback_retry_count + 1 where id = ?", answer.getId());
+			+ "feedback_retry_count = feedback_retry_count + 1, feedback_attempt = feedback_attempt + 1 where id = ?",
+			answer.getId());
 	}
 
 	private int retryCountOf(Answer answer) {

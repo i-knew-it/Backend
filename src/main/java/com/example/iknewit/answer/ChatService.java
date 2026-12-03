@@ -40,9 +40,11 @@ public class ChatService {
 	 * userContent가 null이면 대화를 시작하는 호출(AI가 첫 꼬리 질문을 한다)이다.
 	 * expectedLastMessageId는 준비할 때 본 마지막 메시지 id(대화가 비어 있었다면 null)로, 저장할 때 그사이 다른 요청이
 	 * 대화를 바꾸지 않았는지 확인하는 기준이다.
+	 * feedbackAttempt는 준비할 때 본 피드백 시도 번호로, 그사이 답변이 수정되지 않았는지(수정하면 번호가 올라가고 대화가 지워진다)
+	 * 저장할 때 확인하는 기준이다. 대화가 비어 있던 첫 호출은 마지막 메시지 id만으로는 수정을 알 수 없어서 필요하다.
 	 */
 	public record PreparedTurn(String answerId, String userContent, String expectedLastMessageId,
-		List<ChatTurn> turns) {
+		int feedbackAttempt, List<ChatTurn> turns) {
 	}
 
 	private final UserRepository userRepository;
@@ -119,7 +121,7 @@ public class ChatService {
 			turns.add(ChatTurn.user(promptBuilder.userMessage(content)));
 		}
 		String lastMessageId = start ? null : history.get(history.size() - 1).getId();
-		return new PreparedTurn(answerId, start ? null : content, lastMessageId, turns);
+		return new PreparedTurn(answerId, start ? null : content, lastMessageId, answer.getFeedbackAttempt(), turns);
 	}
 
 	/**
@@ -137,6 +139,10 @@ public class ChatService {
 		Answer answer = answerRepository.findByIdForUpdate(turn.answerId())
 			.filter(found -> found.getUserId().equals(userId))
 			.orElseThrow(() -> new ApiException(ErrorCode.FORBIDDEN));
+		// 이 대화를 준비한 뒤 답변이 수정됐다면(시도 번호가 올라감) 옛 답변을 보고 만든 응답이므로 저장하지 않는다
+		if (answer.getFeedbackAttempt() != turn.feedbackAttempt()) {
+			throw new ApiException(ErrorCode.CHAT_CONFLICT);
+		}
 		String lastMessageId = chatMessageRepository.findFirstByAnswerIdOrderByIdDesc(turn.answerId())
 			.map(ChatMessage::getId).orElse(null);
 		if (!Objects.equals(lastMessageId, turn.expectedLastMessageId())) {

@@ -1,5 +1,6 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.answer.dto.AnswerEditRequest;
 import com.example.iknewit.answer.dto.AnswerRequest;
 import com.example.iknewit.answer.dto.AnswerResponse;
 import com.example.iknewit.answer.dto.CompleteResponse;
@@ -13,6 +14,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -45,6 +47,23 @@ public class AnswerController {
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public AnswerResponse submit(@AuthenticationPrincipal String userId, @Valid @RequestBody AnswerRequest request) {
 		return answerService.submit(userId, request);
+	}
+
+	@Operation(summary = "답변 수정",
+		description = "내 답변을 새 내용으로 고치고 AI 분석을 처음부터 다시 시작합니다. 학습을 완료하기 전까지만 가능하고 "
+			+ "(분석 중에도 가능), 수정 횟수 상한은 없으며 피드백 재시도 3회 한도에는 세지 않습니다. "
+			+ "기존 피드백 항목과 꼬리 질문 대화는 모두 지워지고(꼬리 질문 한도 5개도 처음부터) 피드백은 PENDING으로 돌아갑니다. "
+			+ "응답은 피드백 재시도와 같은 형태이며, 이후 피드백 조회 API로 결과를 확인합니다. "
+			+ "검증은 제출과 같습니다(공백 제외 10자 이상, 500자 이하).")
+	@ApiResponse(responseCode = "202", description = "수정 완료, AI 분석 다시 시작 (feedbackStatus는 PENDING, items는 빈 배열)")
+	@ApiResponse(responseCode = "400", description = "ANSWER_TOO_SHORT(공백 제외 10자 미만) 또는 VALIDATION_ERROR(500자 초과 등)")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(내 답변이 아니거나 없는·삭제된 답변)")
+	@ApiResponse(responseCode = "409", description = "ANSWER_ALREADY_COMPLETED(학습을 이미 완료한 답변)")
+	@PutMapping("/{answerId}")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public FeedbackResponse edit(@AuthenticationPrincipal String userId, @PathVariable String answerId,
+		@Valid @RequestBody AnswerEditRequest request) {
+		return answerService.edit(userId, answerId, request.content());
 	}
 
 	@Operation(summary = "AI 피드백 조회",

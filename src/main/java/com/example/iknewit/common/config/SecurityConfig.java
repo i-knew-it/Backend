@@ -81,7 +81,7 @@ public class SecurityConfig {
 	CorsConfigurationSource corsConfigurationSource(AppProperties appProperties) {
 		CorsConfiguration config = new CorsConfiguration();
 		config.setAllowedOrigins(appProperties.frontendOrigins());
-		config.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS"));
+		config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
 		config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
 		// 프론트(JS)가 429의 Retry-After를 읽을 수 있도록 노출
 		config.setExposedHeaders(List.of("Retry-After"));
