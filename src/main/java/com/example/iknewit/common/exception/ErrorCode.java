@@ -29,6 +29,12 @@ public enum ErrorCode {
 	FEEDBACK_RETRY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "피드백 재시도 횟수를 모두 사용했습니다."),
 	// 학습 완료: AI 피드백을 받은 뒤에만 완료할 수 있다
 	FEEDBACK_NOT_READY(HttpStatus.CONFLICT, "피드백이 아직 준비되지 않아 학습을 완료할 수 없습니다."),
+	// 꼬리 질문 대화
+	CHAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "이 답변에서 할 수 있는 대화 횟수를 모두 사용했습니다."),
+	// 같은 답변에 동시에 보낸 다른 요청이 먼저 처리된 경우. 대화를 다시 불러온 뒤 보내면 된다
+	CHAT_CONFLICT(HttpStatus.CONFLICT, "다른 요청이 먼저 처리되었습니다. 대화를 새로고침한 뒤 다시 시도해주세요."),
+	// AI 호출이 실패하면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 된다
+	AI_CHAT_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "AI 응답을 가져오지 못했습니다. 잠시 후 다시 시도해주세요."),
 	// 소셜 로그인 (프론트로 리다이렉트할 때 error 쿼리 값으로 사용)
 	EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "인증되지 않은 이메일 계정은 사용할 수 없습니다."),
 	OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했습니다. 다시 시도해주세요.");

@@ -52,6 +52,10 @@ public class SecurityConfig {
 			// 소셜 로그인의 state 저장은 Spring이 request.getSession()으로 직접 세션을 만들어 STATELESS여도 동작한다
 			.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 			.authorizeHttpRequests(auth -> auth
+				// SSE(꼬리 질문 채팅)는 응답이 끝날 때 비동기 디스패치를 한 번 더 거치는데, 이 요청은 처음 진입 때 이미
+				// 인증·인가를 통과했고 JWT 필터는 비동기 디스패치를 다시 실행하지 않는다. 열어 두지 않으면 응답 완료 시점에
+				// 인증 정보가 없어 접근 거부 처리가 일어난다(이미 응답이 나간 뒤라 오류 로그만 남는다)
+				.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
 				.requestMatchers(PUBLIC_PATHS).permitAll()
 				.anyRequest().authenticated())
 			.oauth2Login(oauth -> oauth

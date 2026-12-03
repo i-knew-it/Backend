@@ -90,7 +90,7 @@ public class FeedbackAnalysisService {
 	}
 
 	// 원인 예외를 클래스 이름으로만 이어 붙인다 (메시지는 요청·응답 내용을 담을 수 있어 쓰지 않는다). 순환 방지를 위해 최대 5단계
-	static String causeChain(Throwable error) {
+	public static String causeChain(Throwable error) {
 		StringBuilder chain = new StringBuilder();
 		Throwable current = error.getCause();
 		for (int depth = 0; current != null && depth < 5; depth++) {

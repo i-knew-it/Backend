@@ -1,9 +1,11 @@
 package com.example.iknewit.answer;
 
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -12,6 +14,15 @@ import org.springframework.transaction.annotation.Transactional;
 public interface AnswerRepository extends JpaRepository<Answer, String> {
 
 	Optional<Answer> findByIdAndDeletedAtIsNull(String id);
+
+	/**
+	 * 답변 행을 잠그고(SELECT ... FOR UPDATE) 조회한다. 같은 답변에 대한 꼬리 질문 저장을 한 번에 하나씩 처리해서,
+	 * "마지막 메시지가 내가 읽은 그대로인지" 확인한 뒤 저장하는 사이에 다른 요청이 끼어들지 못하게 하는 용도다.
+	 * 트랜잭션 안에서 호출해야 하고, 트랜잭션이 끝날 때 잠금이 풀린다.
+	 */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select a from Answer a where a.id = :id and a.deletedAt is null")
+	Optional<Answer> findByIdForUpdate(@Param("id") String id);
 
 	// 오늘(사용자 타임존 기준) 이미 답변했는지. soft delete된 답변은 하루 1회 제한(부분 UNIQUE 인덱스)에서도 빠진다
 	boolean existsByUserIdAndAnsweredDateAndDeletedAtIsNull(String userId, LocalDate answeredDate);
