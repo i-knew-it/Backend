@@ -1,5 +1,7 @@
 package com.example.iknewit.ai;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -81,7 +83,7 @@ class FeedbackAnalysisServiceTest {
 	private Answer savedAnswer() {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("fa-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("분석").provider(AuthProvider.EMAIL).build());
+			.nickname(TestNicknames.unique("분석")).provider(AuthProvider.EMAIL).build());
 		userIds.add(user.getId());
 		Question question = questionRepository.saveAndFlush(Question.builder()
 			.conceptTag(tag).difficulty(LevelType.BEGINNER).source(QuestionSource.PRESET)
@@ -96,6 +98,11 @@ class FeedbackAnalysisServiceTest {
 
 	private FeedbackStatus statusOf(Answer answer) {
 		return answerRepository.findById(answer.getId()).orElseThrow().getFeedbackStatus();
+	}
+
+	private String failureReasonOf(Answer answer) {
+		return jdbcTemplate.queryForObject("select feedback_failure_reason from answers where id = ?",
+			String.class, answer.getId());
 	}
 
 	private List<Map<String, Object>> items(Answer answer) {
@@ -166,6 +173,8 @@ class FeedbackAnalysisServiceTest {
 		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
+		// 토큰을 썼다면 호출은 성공했는데 응답을 쓸 수 없는 것이다
+		assertThat(failureReasonOf(answer)).isEqualTo("AI_RESPONSE_INVALID");
 		assertThat(items(answer)).isEmpty();
 		assertThat(usageLogs(answer)).hasSize(1);
 		assertThat(usageLogs(answer).get(0)).containsEntry("prompt_tokens", 1200).containsEntry("completion_tokens", 40);
@@ -182,10 +191,23 @@ class FeedbackAnalysisServiceTest {
 		service.analyze(answer.getId(), 0);
 
 		assertThat(statusOf(answer)).isEqualTo(FeedbackStatus.FAILED);
+		assertThat(failureReasonOf(answer)).isEqualTo("AI_UNAVAILABLE");
 		assertThat(items(answer)).isEmpty();
 		assertThat(usageLogs(answer)).isEmpty();
 		assertThat(answerRepository.findById(answer.getId()).orElseThrow().getContent()).isEqualTo(ANSWER_CONTENT);
 	}
+
+	@Test
+	void 성공하면_실패_원인은_없다() {
+		Answer answer = savedAnswer();
+		when(aiFeedbackService.analyze(anyString(), anyMap(), anyString()))
+			.thenReturn(new FeedbackResult(List.of(new FeedbackItem(Judgment.UNCERTAIN, null, "보류")), null));
+
+		service.analyze(answer.getId(), 0);
+
+		assertThat(failureReasonOf(answer)).isNull();
+	}
+
 
 	@Test
 	void 실패_로그에는_원인_예외의_클래스_이름만_남기고_메시지는_남기지_않는다() {

@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.iknewit.answer.dto.CompleteResponse;
@@ -73,7 +75,7 @@ class LearningCompleteConcurrencyTest {
 	private User saveUser() {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("lc-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("동시완료").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("동시완료")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 		createdUserIds.add(user.getId());
 		streakRepository.saveAndFlush(UserStreak.builder().userId(user.getId()).build());
 		return user;

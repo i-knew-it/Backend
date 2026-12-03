@@ -15,6 +15,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SocialAuthService {
 
+	private static final int NICKNAME_ATTEMPTS = 10;
+
 	private final UserRepository userRepository;
 	private final AuthService authService;
 
@@ -49,14 +51,14 @@ public class SocialAuthService {
 			}
 			user = User.builder()
 				.email(email)
-				.nickname(Nickname.fromDisplayName(info.displayName()))
+				.nickname(uniqueNickname(info.displayName()))
 				.provider(info.provider())
 				.providerId(info.providerId())
 				.build();
 			try {
 				userRepository.saveAndFlush(user);
 			} catch (DataIntegrityViolationException e) {
-				// 동시 가입, 또는 삭제(soft delete)된 같은 소셜 계정이 남아 있는 경우
+				// 동시 가입, 같은 닉네임을 동시에 고른 경우, 또는 삭제(soft delete)된 같은 소셜 계정이 남아 있는 경우
 				throw new ApiException(ErrorCode.OAUTH_FAILED);
 			}
 		}
@@ -65,6 +67,26 @@ public class SocialAuthService {
 		// 잠금 조회가 비면 그 사이 탈퇴 처리된 계정이므로 실패시킨다
 		userRepository.findByIdForUpdate(user.getId()).orElseThrow(() -> new ApiException(ErrorCode.OAUTH_FAILED));
 		return authService.startSession(user);
+	}
+
+	/**
+	 * 표시 이름으로 닉네임을 만든다. 이미 쓰는 닉네임이면 뒤에 4자리 숫자를 붙여 겹치지 않을 때까지 다시 뽑는다
+	 * (소셜 가입은 닉네임을 고르는 화면이 없어서 거절하지 않고 자동으로 고유하게 만든다).
+	 * 확인과 저장 사이에 같은 닉네임이 생기는 동시 가입은 DB 유니크 인덱스가 막고, 아래 저장 실패 처리(OAUTH_FAILED)로 이어진다.
+	 */
+	private String uniqueNickname(String displayName) {
+		String base = Nickname.fromDisplayName(displayName);
+		if (!userRepository.existsActiveByNickname(base)) {
+			return base;
+		}
+		for (int attempt = 0; attempt < NICKNAME_ATTEMPTS; attempt++) {
+			String candidate = Nickname.withRandomSuffix(base);
+			if (!userRepository.existsActiveByNickname(candidate)) {
+				return candidate;
+			}
+		}
+		// 숫자 9000가지가 모두 겹치는 경우는 사실상 없다. 그래도 무한히 돌지 않도록 가입을 실패시킨다
+		throw new ApiException(ErrorCode.OAUTH_FAILED);
 	}
 
 	private boolean isBlank(String value) {

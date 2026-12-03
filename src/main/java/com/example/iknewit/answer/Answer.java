@@ -54,6 +54,11 @@ public class Answer extends BaseSoftDeleteEntity {
 	@Column(name = "feedback_status", nullable = false, columnDefinition = "feedback_status")
 	private FeedbackStatus feedbackStatus;
 
+	// FAILED가 된 원인(FAILED일 때만 값이 있다). 변경은 AnswerRepository의 UPDATE 쿼리로 한다
+	@Enumerated(EnumType.STRING)
+	@Column(name = "feedback_failure_reason", length = 30)
+	private FeedbackFailureReason feedbackFailureReason;
+
 	// AI 피드백 재시도 횟수(재시도 한도 계산용, 답변 수정은 세지 않는다). 증가는 AnswerRepository의
 	// 조건부 UPDATE(claimFeedbackRetry)로만 한다
 	@Column(name = "feedback_retry_count", nullable = false)

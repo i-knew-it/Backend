@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -99,7 +101,7 @@ class FeedbackRetryFlowTest {
 	private Setup userWithTodayQuestion() {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("retry-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("재시도").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("재시도")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 		createdUserIds.add(user.getId());
 		Question question = questionRepository.saveAndFlush(Question.builder()
 			.conceptTag(tag).difficulty(LevelType.BEGINNER).source(QuestionSource.PRESET)

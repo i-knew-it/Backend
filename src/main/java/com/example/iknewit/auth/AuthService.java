@@ -12,6 +12,7 @@ import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.Emails;
+import com.example.iknewit.user.Nickname;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
 import java.time.Instant;
@@ -53,6 +54,9 @@ public class AuthService {
 		if (userRepository.existsByEmailAndDeletedAtIsNull(email)) {
 			throw new ApiException(ErrorCode.EMAIL_ALREADY_EXISTS);
 		}
+		if (userRepository.existsActiveByNickname(request.nickname())) {
+			throw new ApiException(ErrorCode.NICKNAME_ALREADY_EXISTS);
+		}
 		User user = User.builder()
 			.email(email)
 			.passwordHash(passwordEncoder.encode(request.password()))
@@ -62,10 +66,35 @@ public class AuthService {
 		try {
 			userRepository.saveAndFlush(user);
 		} catch (DataIntegrityViolationException e) {
-			// 동시 가입으로 위의 중복 검사를 통과한 경우 DB 유니크 인덱스(uq_users_email_active)가 막는다
-			throw new ApiException(ErrorCode.EMAIL_ALREADY_EXISTS);
+			// 동시 가입으로 위의 중복 검사를 통과한 경우 DB 유니크 인덱스가 막는다. 어느 인덱스인지로 이메일과 닉네임을 구분한다
+			throw new ApiException(violatesNicknameIndex(e)
+				? ErrorCode.NICKNAME_ALREADY_EXISTS : ErrorCode.EMAIL_ALREADY_EXISTS);
 		}
 		return issueTokens(user);
+	}
+
+	/**
+	 * 닉네임 사용 가능 여부(가입 화면의 중복 확인). 형식이 가입 규칙에 맞지 않으면 400이다.
+	 * 확인과 가입 사이에 다른 사람이 같은 닉네임을 가질 수 있으므로 결과는 참고용이고, 가입에서 한 번 더 확인한다.
+	 * 닉네임 목록을 긁어 가는 것을 막기 위해 IP당 분당 시도 제한(로그인·가입과 합산)을 받는다.
+	 */
+	@Transactional(readOnly = true)
+	public boolean isNicknameAvailable(String nickname, String clientIp) {
+		rateLimiter.checkIp(clientIp);
+		if (nickname == null || !nickname.matches(Nickname.REGEX)) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, Nickname.MESSAGE);
+		}
+		return !userRepository.existsActiveByNickname(nickname);
+	}
+
+	// 원인 예외의 메시지에 위반한 인덱스 이름이 들어 있다(PostgreSQL: duplicate key value violates unique constraint "...")
+	private static boolean violatesNicknameIndex(Throwable error) {
+		for (Throwable current = error; current != null; current = current.getCause()) {
+			if (current.getMessage() != null && current.getMessage().contains("uq_users_nickname_active")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Transactional

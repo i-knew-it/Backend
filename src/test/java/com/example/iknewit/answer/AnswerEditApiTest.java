@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
@@ -85,7 +87,7 @@ class AnswerEditApiTest {
 	private User saveUser() {
 		return userRepository.saveAndFlush(User.builder()
 			.email("ae-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("수정").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("수정")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 	}
 
 	// 사용자당 하루 1건이라, 같은 사용자의 답변을 여러 개 만들 때는 날짜를 하루씩 달리한다

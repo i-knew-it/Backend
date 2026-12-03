@@ -1,5 +1,7 @@
 package com.example.iknewit.onboarding;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.iknewit.common.LevelType;
@@ -74,7 +76,7 @@ class OnboardingQuestionConcurrencyTest {
 		User user = User.builder()
 			.email("conc-" + UUID.randomUUID() + "@example.com")
 			.passwordHash("{bcrypt}x")
-			.nickname("동시성")
+			.nickname(TestNicknames.unique("동시성"))
 			.provider(AuthProvider.EMAIL)
 			.build();
 		if (onboarded) {

@@ -53,8 +53,16 @@ class AuthControllerTest {
 			+ passwordConfirm + "\",\"nickname\":\"" + nickname + "\"}";
 	}
 
+	// 닉네임은 유일해야 하므로 가입마다 다른 닉네임을 쓴다(테스트 클래스마다 새 인스턴스라 lastNickname은 이 테스트의 마지막 가입 값이다)
+	private String lastNickname;
+
+	private String uniqueNickname() {
+		return "테스터" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+	}
+
 	private MvcResult signup(String email) throws Exception {
-		return signupWith(signupBody(email, PASSWORD, PASSWORD, NICKNAME));
+		lastNickname = uniqueNickname();
+		return signupWith(signupBody(email, PASSWORD, PASSWORD, lastNickname));
 	}
 
 	private MvcResult signupWith(String body) throws Exception {
@@ -117,7 +125,7 @@ class AuthControllerTest {
 		assertThat(accessTokenOf(result)).isNotBlank();
 		String body = result.getResponse().getContentAsString();
 		assertThat((String) JsonPath.read(body, "$.user.email")).isEqualTo(email);
-		assertThat((String) JsonPath.read(body, "$.user.nickname")).isEqualTo(NICKNAME);
+		assertThat((String) JsonPath.read(body, "$.user.nickname")).isEqualTo(lastNickname);
 		assertThat((String) JsonPath.read(body, "$.user.id")).hasSize(26);
 		assertThat(body).doesNotContain("password").doesNotContain("Password");
 
@@ -186,7 +194,7 @@ class AuthControllerTest {
 	@Test
 	void 규칙을_지킨_비밀번호는_다양한_특수문자와_함께_허용한다() throws Exception {
 		for (String password : new String[] {"Password1~", "Password1@", "Aa1_____", "Aa1[]{}()"}) {
-			MvcResult result = signupWith(signupBody(uniqueEmail(), password, password, NICKNAME));
+			MvcResult result = signupWith(signupBody(uniqueEmail(), password, password, uniqueNickname()));
 			assertThat(result.getResponse().getStatus()).as("비밀번호 '%s'", password).isEqualTo(201);
 		}
 	}
@@ -237,10 +245,90 @@ class AuthControllerTest {
 		assertThat(errorMessageOf(result)).isEqualTo("닉네임을 입력해주세요.");
 	}
 
+	// ---------- 닉네임 중복 ----------
+
+	private MvcResult checkNickname(String nickname) throws Exception {
+		return mockMvc.perform(get("/auth/nickname/check").param("nickname", nickname)).andReturn();
+	}
+
+	private boolean availableOf(MvcResult result) throws Exception {
+		return JsonPath.read(result.getResponse().getContentAsString(), "$.available");
+	}
+
 	@Test
-	void 닉네임은_중복을_허용한다() throws Exception {
-		assertThat(signup(uniqueEmail()).getResponse().getStatus()).isEqualTo(201);
-		assertThat(signup(uniqueEmail()).getResponse().getStatus()).isEqualTo(201);
+	void 이미_쓰는_닉네임으로는_가입할_수_없다() throws Exception {
+		String nickname = uniqueNickname();
+		assertThat(signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, nickname)).getResponse().getStatus())
+			.isEqualTo(201);
+
+		MvcResult duplicate = signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, nickname));
+		assertThat(duplicate.getResponse().getStatus()).isEqualTo(409);
+		assertThat(errorCodeOf(duplicate)).isEqualTo("NICKNAME_ALREADY_EXISTS");
+		assertThat(errorMessageOf(duplicate)).isEqualTo("이미 사용 중인 닉네임입니다.");
+	}
+
+	@Test
+	void 닉네임은_대소문자를_구분하지_않고_중복을_막는다() throws Exception {
+		String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+		signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, "Kim" + suffix));
+
+		MvcResult duplicate = signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, "kIM" + suffix));
+		assertThat(duplicate.getResponse().getStatus()).isEqualTo(409);
+		assertThat(errorCodeOf(duplicate)).isEqualTo("NICKNAME_ALREADY_EXISTS");
+	}
+
+	@Test
+	void 이메일과_닉네임이_모두_겹치면_이메일_중복으로_알려준다() throws Exception {
+		String email = uniqueEmail();
+		String nickname = uniqueNickname();
+		signupWith(signupBody(email, PASSWORD, PASSWORD, nickname));
+
+		MvcResult duplicate = signupWith(signupBody(email, PASSWORD, PASSWORD, nickname));
+		assertThat(duplicate.getResponse().getStatus()).isEqualTo(409);
+		assertThat(errorCodeOf(duplicate)).isEqualTo("EMAIL_ALREADY_EXISTS");
+	}
+
+	@Test
+	void 중복_확인은_로그인_없이_쓸_수_있고_사용_가능_여부를_알려준다() throws Exception {
+		String nickname = uniqueNickname();
+
+		// 인증 헤더 없이 호출한다
+		MvcResult before = checkNickname(nickname);
+		assertThat(before.getResponse().getStatus()).isEqualTo(200);
+		assertThat(availableOf(before)).isTrue();
+
+		signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, nickname));
+
+		assertThat(availableOf(checkNickname(nickname))).isFalse();
+		// 대소문자만 다른 닉네임도 사용할 수 없다
+		assertThat(availableOf(checkNickname(nickname.toUpperCase()))).isFalse();
+	}
+
+	@Test
+	void 중복_확인은_형식이_틀린_닉네임을_거부한다() throws Exception {
+		for (String nickname : new String[] {"가", "홍 길동", "홍길동!", "a".repeat(21)}) {
+			MvcResult result = checkNickname(nickname);
+			assertThat(result.getResponse().getStatus()).as("닉네임 '%s'", nickname).isEqualTo(400);
+			assertThat(errorCodeOf(result)).isEqualTo("VALIDATION_ERROR");
+			assertThat(errorMessageOf(result)).isEqualTo(Nickname.MESSAGE);
+		}
+		// 파라미터를 아예 보내지 않은 경우도 같다
+		mockMvc.perform(get("/auth/nickname/check"))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+	}
+
+	@Test
+	void 탈퇴한_계정의_닉네임은_다시_쓸_수_있다() throws Exception {
+		String nickname = uniqueNickname();
+		String userId = userIdOf(signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, nickname)));
+		em.flush();
+		em.createNativeQuery("update users set deleted_at = now() where id = ?1").setParameter(1, userId).executeUpdate();
+		em.clear();
+
+		assertThat(availableOf(checkNickname(nickname))).isTrue();
+		assertThat(signupWith(signupBody(uniqueEmail(), PASSWORD, PASSWORD, nickname)).getResponse().getStatus())
+			.isEqualTo(201);
 	}
 
 	// ---------- 로그인 ----------
@@ -254,7 +342,7 @@ class AuthControllerTest {
 		assertThat(result.getResponse().getStatus()).isEqualTo(200);
 		assertThat(accessTokenOf(result)).isNotBlank();
 		assertThat((String) JsonPath.read(result.getResponse().getContentAsString(), "$.user.nickname"))
-			.isEqualTo(NICKNAME);
+			.isEqualTo(lastNickname);
 		assertThat(result.getResponse().getHeader(HttpHeaders.SET_COOKIE)).contains("HttpOnly", "Secure");
 	}
 

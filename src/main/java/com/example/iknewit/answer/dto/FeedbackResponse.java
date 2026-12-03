@@ -1,5 +1,6 @@
 package com.example.iknewit.answer.dto;
 
+import com.example.iknewit.answer.FeedbackFailureReason;
 import com.example.iknewit.answer.FeedbackStatus;
 import com.example.iknewit.answer.Judgment;
 import java.util.List;
@@ -10,6 +11,9 @@ import java.util.List;
  * 답변의 어느 부분인지 화면에 표시하려면 원문이 필요하고, 새로고침해도 다시 받을 수 있어야 해서 함께 내려준다.
  * learningCompleted는 이 답변의 학습을 이미 완료했는지다(AI 피드백 상태 feedbackStatus와는 별개).
  * 피드백 화면을 새로고침해도 완료 버튼을 보여 줄지 판단하는 용도다.
+ * errorCode·errorMessage는 feedbackStatus가 FAILED일 때만 값이 있고(그 외는 null) 실패 원인과 사용자에게 보여 줄 문구다.
+ * errorCode는 AI_UNAVAILABLE / AI_RESPONSE_INVALID / ANALYSIS_INTERRUPTED / INTERNAL_ERROR 중 하나이고, 원인이 기록되지 않은
+ * 예전 실패는 errorCode가 null이어도 errorMessage에는 일반 문구가 담긴다.
  */
 public record FeedbackResponse(
 	String answerId,
@@ -17,6 +21,8 @@ public record FeedbackResponse(
 	String content,
 	int remainingRetries,
 	boolean learningCompleted,
+	FeedbackFailureReason errorCode,
+	String errorMessage,
 	List<Item> items
 ) {
 

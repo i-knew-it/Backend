@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -115,7 +117,7 @@ class ChatApiTest {
 	private User saveUser() {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("chat-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("채팅").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("채팅")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 		userIds.add(user.getId());
 		return user;
 	}

@@ -1,5 +1,7 @@
 package com.example.iknewit.onboarding;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -57,7 +59,7 @@ class OnboardingControllerTest {
 		return userRepository.saveAndFlush(User.builder()
 			.email("onb-" + UUID.randomUUID() + "@example.com")
 			.passwordHash("{bcrypt}x")
-			.nickname("온보딩")
+			.nickname(TestNicknames.unique("온보딩"))
 			.provider(AuthProvider.EMAIL)
 			.build());
 	}

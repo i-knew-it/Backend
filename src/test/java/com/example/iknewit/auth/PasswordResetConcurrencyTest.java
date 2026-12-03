@@ -1,5 +1,7 @@
 package com.example.iknewit.auth;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.timeout;
@@ -81,7 +83,7 @@ class PasswordResetConcurrencyTest {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("race-" + UUID.randomUUID() + "@example.com")
 			.passwordHash(passwordEncoder.encode(OLD_PASSWORD))
-			.nickname("경쟁테스트")
+			.nickname(TestNicknames.unique("경쟁테스트"))
 			.provider(AuthProvider.EMAIL)
 			.build());
 		createdUserIds.add(user.getId());

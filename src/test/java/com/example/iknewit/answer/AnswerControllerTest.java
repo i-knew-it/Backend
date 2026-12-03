@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -59,7 +61,7 @@ class AnswerControllerTest {
 		return userRepository.saveAndFlush(User.builder()
 			.email("a-" + UUID.randomUUID() + "@example.com")
 			.passwordHash("{bcrypt}x")
-			.nickname("답변")
+			.nickname(TestNicknames.unique("답변"))
 			.provider(AuthProvider.EMAIL)
 			.timezone("Asia/Seoul")
 			.build());

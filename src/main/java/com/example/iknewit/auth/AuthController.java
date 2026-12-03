@@ -3,6 +3,7 @@ package com.example.iknewit.auth;
 import com.example.iknewit.auth.dto.AuthResponse;
 import com.example.iknewit.auth.dto.ForgotPasswordRequest;
 import com.example.iknewit.auth.dto.LoginRequest;
+import com.example.iknewit.auth.dto.NicknameCheckResponse;
 import com.example.iknewit.auth.dto.ResetPasswordRequest;
 import com.example.iknewit.auth.dto.SignupRequest;
 import com.example.iknewit.auth.dto.TokenResponse;
@@ -20,9 +21,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "Auth", description = "회원가입, 로그인, 토큰 갱신, 로그아웃 (사용자당 1개 디바이스만 로그인)")
@@ -48,11 +51,25 @@ public class AuthController {
 			+ "비밀번호는 8~72자이며 영문 대문자·소문자·숫자·특수문자를 각각 1개 이상 포함해야 합니다.")
 	@ApiResponse(responseCode = "201", description = "가입 성공")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 요청 값 오류(비밀번호 규칙, 비밀번호 확인 불일치, 닉네임 규칙 등)")
-	@ApiResponse(responseCode = "409", description = "EMAIL_ALREADY_EXISTS: 이미 가입된 이메일")
+	@ApiResponse(responseCode = "409", description = "EMAIL_ALREADY_EXISTS(이미 가입된 이메일) 또는 NICKNAME_ALREADY_EXISTS(이미 사용 중인 닉네임)")
 	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 같은 IP의 시도 횟수 초과 (Retry-After 헤더)")
 	@PostMapping("/signup")
 	public ResponseEntity<AuthResponse> signup(@Valid @RequestBody SignupRequest request, HttpServletRequest http) {
 		return withRefreshCookie(HttpStatus.CREATED, authService.signup(request, http.getRemoteAddr()));
+	}
+
+	@Operation(summary = "닉네임 중복 확인",
+		description = "가입 화면에서 닉네임을 쓸 수 있는지 확인합니다. 활성 계정 안에서 대소문자 구분 없이 유일해야 하고 "
+			+ "(Kim과 kim은 같은 닉네임), 탈퇴한 계정의 닉네임은 다시 쓸 수 있습니다. "
+			+ "결과는 참고용이라 확인한 뒤 가입 전에 다른 사람이 먼저 가져가면 가입이 409 NICKNAME_ALREADY_EXISTS로 실패합니다.")
+	@ApiResponse(responseCode = "200", description = "확인 완료 (available: true면 사용 가능)",
+		content = @Content(schema = @Schema(implementation = NicknameCheckResponse.class)))
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 닉네임 형식 오류(2~20자, 한글·영문·숫자·밑줄)")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 같은 IP 분당 20회 초과 (로그인·가입과 합산, Retry-After 헤더)")
+	@GetMapping("/nickname/check")
+	public NicknameCheckResponse checkNickname(@RequestParam(required = false) String nickname,
+		HttpServletRequest http) {
+		return new NicknameCheckResponse(authService.isNicknameAvailable(nickname, http.getRemoteAddr()));
 	}
 
 	@Operation(summary = "이메일 로그인",

@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -88,7 +90,7 @@ class AnswerEditFlowTest {
 	private Setup userWithTodayQuestion() {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("edit-flow-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("수정흐름").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("수정흐름")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 		createdUserIds.add(user.getId());
 		Question question = questionRepository.saveAndFlush(Question.builder()
 			.conceptTag(tag).difficulty(LevelType.BEGINNER).source(QuestionSource.PRESET)
@@ -180,10 +182,14 @@ class AnswerEditFlowTest {
 		String answerId = answerService.submit(setup.user().getId(),
 			new AnswerRequest(setup.question().getId(), OLD_CONTENT)).answerId();
 		assertThat(waitUntil(() -> statusOf(answerId).equals("FAILED"))).as("첫 분석이 실패해야 한다").isTrue();
+		String reasonSql = "select feedback_failure_reason from answers where id = ?";
+		assertThat(jdbcTemplate.queryForObject(reasonSql, String.class, answerId)).isEqualTo("AI_UNAVAILABLE");
 
 		answerService.edit(setup.user().getId(), answerId, NEW_CONTENT);
 
 		assertThat(waitUntil(() -> statusOf(answerId).equals("COMPLETED"))).as("고친 답변의 분석이 끝나야 한다").isTrue();
+		// 답변을 고치면 이전 실패 원인은 비워진다
+		assertThat(jdbcTemplate.queryForObject(reasonSql, String.class, answerId)).isNull();
 		assertThat(reasons(answerId)).containsExactly("고친 답변에 대한 항목");
 		verify(aiFeedbackService, times(2)).analyze(anyString(), anyMap(), anyString());
 		assertThat(jdbcTemplate.queryForObject("select feedback_retry_count from answers where id = ?", Integer.class, answerId))
