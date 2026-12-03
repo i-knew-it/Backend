@@ -182,7 +182,7 @@ class AnswerEditFlowTest {
 		String answerId = answerService.submit(setup.user().getId(),
 			new AnswerRequest(setup.question().getId(), OLD_CONTENT)).answerId();
 		assertThat(waitUntil(() -> statusOf(answerId).equals("FAILED"))).as("첫 분석이 실패해야 한다").isTrue();
-		String reasonSql = "select feedback_failure_reason from answers where id = ?";
+		String reasonSql = "select feedback_failure_reason::text from answers where id = ?";
 		assertThat(jdbcTemplate.queryForObject(reasonSql, String.class, answerId)).isEqualTo("AI_UNAVAILABLE");
 
 		answerService.edit(setup.user().getId(), answerId, NEW_CONTENT);

@@ -7,6 +7,7 @@ DO $$
 DECLARE
     dup RECORD;
     candidate text;
+    attempts integer;
 BEGIN
     FOR dup IN
         SELECT id, nickname
@@ -18,7 +19,14 @@ BEGIN
         ) ranked
         WHERE rn > 1
     LOOP
+        attempts := 0;
         LOOP
+            attempts := attempts + 1;
+            -- 같은 접두어의 숫자 9000가지가 거의 다 차야 닿는 한도다. 닿으면 멈추지 않고 원인을 알려 주며 실패시킨다
+            IF attempts > 100 THEN
+                RAISE EXCEPTION '중복 닉네임을 정리하지 못했습니다(100번 시도 후에도 겹침): user_id=%, nickname=%',
+                    dup.id, dup.nickname;
+            END IF;
             candidate := left(dup.nickname, 16) || (floor(random() * 9000) + 1000)::int;
             EXIT WHEN NOT EXISTS (
                 SELECT 1 FROM users WHERE deleted_at IS NULL AND lower(nickname) = lower(candidate)

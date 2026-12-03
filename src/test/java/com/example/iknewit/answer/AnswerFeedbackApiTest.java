@@ -233,7 +233,7 @@ class AnswerFeedbackApiTest {
 	// 실패 원인을 DB에 직접 맞춘다(영속성 컨텍스트도 비운다)
 	private void setFailureReason(Answer answer, String reason) {
 		entityManager.flush();
-		jdbcTemplate.update("update answers set feedback_failure_reason = ? where id = ?", reason, answer.getId());
+		jdbcTemplate.update("update answers set feedback_failure_reason = ?::feedback_failure_reason where id = ?", reason, answer.getId());
 		entityManager.clear();
 	}
 
@@ -298,7 +298,7 @@ class AnswerFeedbackApiTest {
 			.andExpect(jsonPath("$.feedbackStatus").value("PENDING"))
 			.andExpect(jsonPath("$.errorCode").doesNotExist())
 			.andExpect(jsonPath("$.errorMessage").doesNotExist());
-		assertThat(jdbcTemplate.queryForObject("select feedback_failure_reason from answers where id = ?",
+		assertThat(jdbcTemplate.queryForObject("select feedback_failure_reason::text from answers where id = ?",
 			String.class, failed.getId())).isNull();
 	}
 

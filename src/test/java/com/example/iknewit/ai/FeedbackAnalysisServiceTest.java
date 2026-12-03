@@ -101,7 +101,7 @@ class FeedbackAnalysisServiceTest {
 	}
 
 	private String failureReasonOf(Answer answer) {
-		return jdbcTemplate.queryForObject("select feedback_failure_reason from answers where id = ?",
+		return jdbcTemplate.queryForObject("select feedback_failure_reason::text from answers where id = ?",
 			String.class, answer.getId());
 	}
 
