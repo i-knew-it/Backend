@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -61,7 +63,7 @@ class AnswerFeedbackApiTest {
 	private User saveUser() {
 		return userRepository.saveAndFlush(User.builder()
 			.email("fa-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("피드백").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("피드백")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 	}
 
 	private int dayOffset = 0;
@@ -226,6 +228,78 @@ class AnswerFeedbackApiTest {
 			.andExpect(jsonPath("$.feedbackStatus").value("FAILED"))
 			.andExpect(jsonPath("$.remainingRetries").value(2))
 			.andExpect(jsonPath("$.items.length()").value(0));
+	}
+
+	// 실패 원인을 DB에 직접 맞춘다(영속성 컨텍스트도 비운다)
+	private void setFailureReason(Answer answer, String reason) {
+		entityManager.flush();
+		jdbcTemplate.update("update answers set feedback_failure_reason = ?::feedback_failure_reason where id = ?", reason, answer.getId());
+		entityManager.clear();
+	}
+
+	@Test
+	void 실패한_피드백은_원인과_사용자용_메시지를_함께_내려준다() throws Exception {
+		User user = saveUser();
+		String[][] cases = {
+			{"AI_UNAVAILABLE", "AI와 통신하지 못했습니다. 잠시 후 다시 시도해주세요."},
+			{"AI_RESPONSE_INVALID", "AI가 올바른 피드백을 만들지 못했습니다. 다시 시도해주세요."},
+			{"ANALYSIS_INTERRUPTED", "분석이 중간에 끊겼습니다. 다시 시도해주세요."},
+			{"INTERNAL_ERROR", "분석 중 오류가 발생했습니다. 다시 시도해주세요."},
+		};
+		for (String[] c : cases) {
+			Answer failed = saveAnswer(user);
+			setState(failed, FeedbackStatus.FAILED, 0);
+			setFailureReason(failed, c[0]);
+			getFeedback(user, failed.getId())
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.feedbackStatus").value("FAILED"))
+				.andExpect(jsonPath("$.errorCode").value(c[0]))
+				.andExpect(jsonPath("$.errorMessage").value(c[1]));
+		}
+	}
+
+	@Test
+	void 원인이_기록되지_않은_FAILED는_일반_메시지를_내려준다() throws Exception {
+		User user = saveUser();
+		Answer failed = saveAnswer(user);
+		setState(failed, FeedbackStatus.FAILED, 0);
+
+		getFeedback(user, failed.getId())
+			.andExpect(jsonPath("$.errorCode").doesNotExist())
+			.andExpect(jsonPath("$.errorMessage").value("AI 분석에 실패했습니다. 다시 시도해주세요."));
+	}
+
+	@Test
+	void 실패가_아니면_오류_정보는_없다() throws Exception {
+		User user = saveUser();
+		Answer pending = saveAnswer(user);
+		getFeedback(user, pending.getId())
+			.andExpect(jsonPath("$.feedbackStatus").value("PENDING"))
+			.andExpect(jsonPath("$.errorCode").doesNotExist())
+			.andExpect(jsonPath("$.errorMessage").doesNotExist());
+
+		Answer completed = saveAnswer(user);
+		saveItems(completed);
+		setState(completed, FeedbackStatus.COMPLETED, 0);
+		getFeedback(user, completed.getId())
+			.andExpect(jsonPath("$.errorCode").doesNotExist())
+			.andExpect(jsonPath("$.errorMessage").doesNotExist());
+	}
+
+	@Test
+	void 재시도하면_실패_원인이_비워진다() throws Exception {
+		User user = saveUser();
+		Answer failed = saveAnswer(user);
+		setState(failed, FeedbackStatus.FAILED, 0);
+		setFailureReason(failed, "AI_UNAVAILABLE");
+
+		retry(user, failed.getId())
+			.andExpect(status().isAccepted())
+			.andExpect(jsonPath("$.feedbackStatus").value("PENDING"))
+			.andExpect(jsonPath("$.errorCode").doesNotExist())
+			.andExpect(jsonPath("$.errorMessage").doesNotExist());
+		assertThat(jdbcTemplate.queryForObject("select feedback_failure_reason::text from answers where id = ?",
+			String.class, failed.getId())).isNull();
 	}
 
 	@Test

@@ -2,6 +2,7 @@ package com.example.iknewit.ai;
 
 import com.example.iknewit.answer.AnswerRepository;
 import com.example.iknewit.answer.AnswerSubmitted;
+import com.example.iknewit.answer.FeedbackFailureReason;
 import com.example.iknewit.answer.FeedbackStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +49,8 @@ public class FeedbackAnalyzer {
 		try {
 			// 이 시도가 아직 PENDING의 주인일 때만 FAILED로 바꾼다. 다른 작업이 이미 결과를 남겼거나
 			// 복구·재시도로 새 시도가 시작됐다면(0행) 덮어쓰지 않는다
-			answerRepository.transitionFeedbackStatus(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
+			answerRepository.markFeedbackFailed(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED,
+				FeedbackFailureReason.INTERNAL_ERROR);
 		} catch (RuntimeException e) {
 			log.error("피드백 실패 상태 저장 실패: answerId={}, error={}", answerId, e.getClass().getSimpleName());
 		}

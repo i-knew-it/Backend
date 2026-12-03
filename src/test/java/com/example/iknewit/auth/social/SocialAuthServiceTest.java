@@ -1,5 +1,7 @@
 package com.example.iknewit.auth.social;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -76,6 +78,37 @@ class SocialAuthServiceTest {
 	}
 
 	@Test
+	void 표시_이름이_이미_쓰는_닉네임이면_숫자를_붙여_고유하게_가입된다() {
+		// 다른 테스트의 데이터와 겹치지 않도록 이 테스트만의 이름을 쓴다(영문 8자 + 숫자)
+		String base = "Dup" + UUID.randomUUID().toString().replaceAll("[^0-9a-f]", "").substring(0, 8);
+		userRepository.saveAndFlush(User.builder().email(uniqueEmail()).passwordHash("{bcrypt}x").nickname(base)
+			.provider(AuthProvider.EMAIL).build());
+
+		// 대소문자만 달라도 같은 닉네임으로 본다
+		AuthResult result = socialAuthService.loginOrSignup(
+			info(google("g-" + UUID.randomUUID(), uniqueEmail(), true, base.toUpperCase())));
+
+		String nickname = userRepository.findById(result.user().id()).orElseThrow().getNickname();
+		assertThat(nickname).isNotEqualToIgnoringCase(base);
+		assertThat(nickname).startsWith(base.toUpperCase()).hasSize(base.length() + 4);
+		assertThat(nickname).matches(com.example.iknewit.user.Nickname.REGEX);
+	}
+
+	@Test
+	void 표시_이름이_20자여도_숫자를_붙인_닉네임은_20자를_넘지_않는다() {
+		String base = "A" + UUID.randomUUID().toString().replaceAll("[^0-9a-f]", "").substring(0, 19);
+		userRepository.saveAndFlush(User.builder().email(uniqueEmail()).passwordHash("{bcrypt}x").nickname(base)
+			.provider(AuthProvider.EMAIL).build());
+
+		AuthResult result = socialAuthService.loginOrSignup(
+			info(google("g-" + UUID.randomUUID(), uniqueEmail(), true, base)));
+
+		String nickname = userRepository.findById(result.user().id()).orElseThrow().getNickname();
+		assertThat(nickname).hasSize(20).isNotEqualToIgnoringCase(base).startsWith(base.substring(0, 16));
+		assertThat(nickname).matches(com.example.iknewit.user.Nickname.REGEX);
+	}
+
+	@Test
 	void Google_이메일은_소문자로_정규화해_저장한다() {
 		String sub = "g-" + UUID.randomUUID();
 		String email = uniqueEmail();
@@ -114,7 +147,7 @@ class SocialAuthServiceTest {
 	@Test
 	void 같은_이메일의_일반_계정이_있으면_자동_연동하지_않고_거절한다() {
 		String email = uniqueEmail();
-		userRepository.saveAndFlush(User.builder().email(email).passwordHash("{bcrypt}x").nickname("기존회원")
+		userRepository.saveAndFlush(User.builder().email(email).passwordHash("{bcrypt}x").nickname(TestNicknames.unique("기존회원"))
 			.provider(AuthProvider.EMAIL).build());
 		long usersBefore = userRepository.count();
 

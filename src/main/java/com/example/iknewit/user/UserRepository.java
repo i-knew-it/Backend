@@ -12,6 +12,10 @@ public interface UserRepository extends JpaRepository<User, String> {
 	// soft delete된 계정은 제외하고 조회 (계정 복구용 조회는 별도 메서드로)
 	boolean existsByEmailAndDeletedAtIsNull(String email);
 
+	// 닉네임은 활성 계정 안에서 대소문자 구분 없이 유일하다(DB: uq_users_nickname_active)
+	@Query("select count(u) > 0 from User u where lower(u.nickname) = lower(:nickname) and u.deletedAt is null")
+	boolean existsActiveByNickname(@Param("nickname") String nickname);
+
 	Optional<User> findByEmailAndDeletedAtIsNull(String email);
 
 	Optional<User> findByIdAndDeletedAtIsNull(String id);

@@ -46,14 +46,26 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 		@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to);
 
 	/**
+	 * 이 분석 시도가 아직 PENDING의 주인일 때만 FAILED로 바꾸고 실패 원인을 남긴다(transitionFeedbackStatus와 같은 조건).
+	 * 바뀐 행 수(1 또는 0)를 돌려준다.
+	 */
+	@Transactional
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update Answer a set a.feedbackStatus = :failed, a.feedbackFailureReason = :reason "
+		+ "where a.id = :id and a.feedbackAttempt = :attempt and a.feedbackStatus = :pending")
+	int markFeedbackFailed(@Param("id") String id, @Param("attempt") int attempt,
+		@Param("pending") FeedbackStatus pending, @Param("failed") FeedbackStatus failed,
+		@Param("reason") FeedbackFailureReason reason);
+
+	/**
 	 * 재시도를 선점한다: 내 삭제되지 않은 답변이 from(FAILED)이고 재시도 횟수가 한도 미만일 때만
-	 * to(PENDING)로 되돌리고 횟수를 1 올린다. 한 번의 UPDATE라 더블클릭·동시 요청에도 한 요청만 1을 돌려받는다.
+	 * to(PENDING)로 되돌리고 횟수를 1 올린다(실패 원인은 비운다). 한 번의 UPDATE라 더블클릭·동시 요청에도 한 요청만 1을 돌려받는다.
 	 * enum 값은 리터럴이 아니라 파라미터로 넘긴다(PostgreSQL enum 컬럼에 문자열 리터럴을 쓰면 타입이 맞지 않는다).
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackRetryCount = a.feedbackRetryCount + 1, "
-		+ "a.feedbackAttempt = a.feedbackAttempt + 1, a.feedbackRequestedAt = :now "
+		+ "a.feedbackFailureReason = null, a.feedbackAttempt = a.feedbackAttempt + 1, a.feedbackRequestedAt = :now "
 		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null "
 		+ "and a.feedbackStatus = :from and a.feedbackRetryCount < :maxRetries")
 	int claimFeedbackRetry(@Param("id") String id, @Param("userId") String userId,
@@ -67,23 +79,24 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.content = :content, a.feedbackStatus = :to, a.feedbackAttempt = a.feedbackAttempt + 1, "
+	@Query("update Answer a set a.content = :content, a.feedbackStatus = :to, a.feedbackFailureReason = null, "
+		+ "a.feedbackAttempt = a.feedbackAttempt + 1, "
 		+ "a.feedbackRequestedAt = :now, a.feedbackViewedAt = null, a.updatedAt = :now "
 		+ "where a.id = :id and a.userId = :userId and a.deletedAt is null and a.status <> :completed")
 	int reviseContent(@Param("id") String id, @Param("userId") String userId, @Param("content") String content,
 		@Param("to") FeedbackStatus to, @Param("completed") AnswerStatus completed, @Param("now") Instant now);
 
 	/**
-	 * 분석 요청 시각이 cutoff보다 오래된 from(PENDING) 답변을 to(FAILED)로 바꾼다. 서버 재시작 등으로 분석이 끊겨
-	 * PENDING에 갇힌 답변을 사용자가 재시도할 수 있는 상태로 풀어 주는 용도다. 조건부 UPDATE라 그사이 분석이
-	 * 정상적으로 끝난 답변(COMPLETED/FAILED)은 건드리지 않고, 바꾼 행 수를 돌려준다.
+	 * 분석 요청 시각이 cutoff보다 오래된 from(PENDING) 답변을 to(FAILED)로 바꾸고 실패 원인(reason)을 남긴다.
+	 * 서버 재시작 등으로 분석이 끊겨 PENDING에 갇힌 답변을 사용자가 재시도할 수 있는 상태로 풀어 주는 용도다.
+	 * 조건부 UPDATE라 그사이 분석이 정상적으로 끝난 답변(COMPLETED/FAILED)은 건드리지 않고, 바꾼 행 수를 돌려준다.
 	 */
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update Answer a set a.feedbackStatus = :to "
+	@Query("update Answer a set a.feedbackStatus = :to, a.feedbackFailureReason = :reason "
 		+ "where a.feedbackStatus = :from and a.feedbackRequestedAt < :cutoff and a.deletedAt is null")
 	int transitionStaleFeedbackStatus(@Param("from") FeedbackStatus from, @Param("to") FeedbackStatus to,
-		@Param("cutoff") Instant cutoff);
+		@Param("reason") FeedbackFailureReason reason, @Param("cutoff") Instant cutoff);
 
 	/**
 	 * 피드백을 처음 확인한 시각을 기록한다. 이미 있으면 덮어쓰지 않는다(이탈 시 자동 완료 처리의 기준 시각).

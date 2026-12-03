@@ -1,5 +1,7 @@
 package com.example.iknewit.question;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.iknewit.common.LevelType;
@@ -106,7 +108,7 @@ class SeedQuestionsTest {
 				User user = User.builder()
 					.email("seed-" + UUID.randomUUID() + "@example.com")
 					.passwordHash("{bcrypt}x")
-					.nickname("시드")
+					.nickname(TestNicknames.unique("시드"))
 					.provider(AuthProvider.EMAIL)
 					.build();
 				user.completeOnboarding(null);

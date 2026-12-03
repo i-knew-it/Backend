@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -55,7 +57,7 @@ class StaleFeedbackRecoveryTest {
 	private User saveUser() {
 		return userRepository.saveAndFlush(User.builder()
 			.email("sr-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
-			.nickname("복구").provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+			.nickname(TestNicknames.unique("복구")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 	}
 
 	// 사용자당 하루 1건(부분 UNIQUE 인덱스)이라 같은 사용자의 답변은 날짜를 하루씩 달리한다
@@ -80,6 +82,11 @@ class StaleFeedbackRecoveryTest {
 		return jdbcTemplate.queryForObject("select feedback_status::text from answers where id = ?", String.class, answer.getId());
 	}
 
+	private String failureReasonOf(Answer answer) {
+		return jdbcTemplate.queryForObject("select feedback_failure_reason::text from answers where id = ?", String.class,
+			answer.getId());
+	}
+
 	private Instant requestedAtOf(Answer answer) {
 		return jdbcTemplate.queryForObject("select feedback_requested_at from answers where id = ?", Timestamp.class,
 			answer.getId()).toInstant();
@@ -98,6 +105,9 @@ class StaleFeedbackRecoveryTest {
 		assertThat(recovered).isGreaterThanOrEqualTo(1);
 		assertThat(statusOf(stale)).isEqualTo("FAILED");
 		assertThat(statusOf(fresh)).isEqualTo("PENDING");
+		// 복구된 답변에는 "분석이 끊겼다"는 원인이 남고, 아직 기다리는 답변에는 원인이 없다
+		assertThat(failureReasonOf(stale)).isEqualTo("ANALYSIS_INTERRUPTED");
+		assertThat(failureReasonOf(fresh)).isNull();
 	}
 
 	@Test

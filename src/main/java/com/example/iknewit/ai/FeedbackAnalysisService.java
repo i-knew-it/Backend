@@ -4,6 +4,7 @@ import com.example.iknewit.answer.Answer;
 import com.example.iknewit.answer.AnswerFeedbackItem;
 import com.example.iknewit.answer.AnswerFeedbackItemRepository;
 import com.example.iknewit.answer.AnswerRepository;
+import com.example.iknewit.answer.FeedbackFailureReason;
 import com.example.iknewit.answer.FeedbackStatus;
 import com.example.iknewit.question.Question;
 import com.example.iknewit.question.QuestionRepository;
@@ -71,7 +72,7 @@ public class FeedbackAnalysisService {
 		Optional<Question> question = questionRepository.findById(answer.getQuestionId());
 		if (question.isEmpty()) {
 			log.error("피드백 분석에 쓸 질문이 없습니다: answerId={}", answerId);
-			recordFailure(answerId, attempt, null);
+			recordFailure(answerId, attempt, null, FeedbackFailureReason.INTERNAL_ERROR);
 			return;
 		}
 
@@ -83,7 +84,9 @@ public class FeedbackAnalysisService {
 			// 답변 원문·AI 응답·키가 로그에 남지 않도록 고정 문구와 원인 예외의 클래스 이름만 기록한다
 			// (예: 인증 오류, 모델 없음, 시간 초과를 클래스 이름으로 구분할 수 있다)
 			log.warn("AI 피드백 생성 실패: answerId={}, reason={}, cause={}", answerId, e.getMessage(), causeChain(e));
-			recordFailure(answerId, attempt, e.getUsage());
+			// 사용량이 있으면 호출은 됐는데 응답을 쓸 수 없는 것(형식 오류 등), 없으면 호출 자체가 실패한 것이다
+			recordFailure(answerId, attempt, e.getUsage(),
+				e.getUsage() != null ? FeedbackFailureReason.AI_RESPONSE_INVALID : FeedbackFailureReason.AI_UNAVAILABLE);
 			return;
 		}
 		recordSuccess(answerId, attempt, result);
@@ -129,10 +132,11 @@ public class FeedbackAnalysisService {
 
 	// 실패해도 토큰을 썼다면(응답 형식 오류 등) 사용량은 남긴다. 호출 자체가 실패했으면 usage가 null이라 남기지 않는다.
 	// 상태는 이 시도가 아직 PENDING의 주인일 때만 FAILED로 바꾼다(다른 작업이 남긴 결과나 새 시도의 PENDING을 덮어쓰지 않는다)
-	private void recordFailure(String answerId, int attempt, TokenUsage usage) {
+	// 실패 원인(reason)도 함께 남겨 조회 응답이 원인에 맞는 안내 문구를 내려줄 수 있게 한다
+	private void recordFailure(String answerId, int attempt, TokenUsage usage, FeedbackFailureReason reason) {
 		transactionTemplate.executeWithoutResult(status -> {
 			saveUsage(answerId, usage);
-			answerRepository.transitionFeedbackStatus(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED);
+			answerRepository.markFeedbackFailed(answerId, attempt, FeedbackStatus.PENDING, FeedbackStatus.FAILED, reason);
 		});
 	}
 

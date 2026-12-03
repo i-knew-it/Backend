@@ -1,5 +1,7 @@
 package com.example.iknewit.answer;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -92,7 +94,7 @@ class AnswerSubmitConcurrencyTest {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("sub-" + UUID.randomUUID() + "@example.com")
 			.passwordHash("{bcrypt}x")
-			.nickname("제출")
+			.nickname(TestNicknames.unique("제출"))
 			.provider(AuthProvider.EMAIL)
 			.timezone("Asia/Seoul")
 			.build());

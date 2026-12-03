@@ -99,7 +99,12 @@ public class AnswerFeedbackService {
 	// 답변 수정(AnswerService)도 같은 응답을 쓴다
 	static FeedbackResponse toResponse(Answer answer, List<FeedbackResponse.Item> items) {
 		int remaining = Math.max(0, MAX_RETRIES - answer.getFeedbackRetryCount());
+		// 실패 원인은 FAILED일 때만 내려간다(재시도·수정으로 PENDING이 되면 DB에서도 비워진다)
+		boolean failed = answer.getFeedbackStatus() == FeedbackStatus.FAILED;
+		FeedbackFailureReason reason = failed ? answer.getFeedbackFailureReason() : null;
+		String errorMessage = !failed ? null
+			: reason != null ? reason.getMessage() : FeedbackFailureReason.FALLBACK_MESSAGE;
 		return new FeedbackResponse(answer.getId(), answer.getFeedbackStatus(), answer.getContent(), remaining,
-			answer.getStatus() == AnswerStatus.COMPLETED, items);
+			answer.getStatus() == AnswerStatus.COMPLETED, reason, errorMessage, items);
 	}
 }

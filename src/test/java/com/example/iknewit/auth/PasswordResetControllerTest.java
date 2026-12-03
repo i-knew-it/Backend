@@ -1,5 +1,7 @@
 package com.example.iknewit.auth;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -63,7 +65,7 @@ class PasswordResetControllerTest {
 
 	private User createEmailUser(String email) {
 		return userRepository.saveAndFlush(User.builder().email(email)
-			.passwordHash(passwordEncoder.encode(OLD_PASSWORD)).nickname("테스터")
+			.passwordHash(passwordEncoder.encode(OLD_PASSWORD)).nickname(TestNicknames.unique("테스터"))
 			.provider(AuthProvider.EMAIL).build());
 	}
 
@@ -157,7 +159,7 @@ class PasswordResetControllerTest {
 	@Test
 	void Google로만_가입한_계정에는_메일을_보내지_않고_같은_응답을_준다() throws Exception {
 		String email = "social-" + UUID.randomUUID() + "@gmail.com";
-		userRepository.saveAndFlush(User.builder().email(email).nickname("소셜").provider(AuthProvider.GOOGLE)
+		userRepository.saveAndFlush(User.builder().email(email).nickname(TestNicknames.unique("소셜")).provider(AuthProvider.GOOGLE)
 			.providerId("g-" + UUID.randomUUID()).build());
 
 		MvcResult result = forgot(email);

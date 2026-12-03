@@ -44,7 +44,8 @@ public class StaleFeedbackRecoveryScheduler {
 	// FAILED로 바꾼 답변 수를 돌려준다. 시각을 받는 이유는 테스트에서 기준 시점을 고정하기 위해서다
 	public int recover(Instant now) {
 		int recovered = answerRepository.transitionStaleFeedbackStatus(
-			FeedbackStatus.PENDING, FeedbackStatus.FAILED, now.minus(staleTimeout));
+			FeedbackStatus.PENDING, FeedbackStatus.FAILED, FeedbackFailureReason.ANALYSIS_INTERRUPTED,
+			now.minus(staleTimeout));
 		if (recovered > 0) {
 			// 답변 내용 없이 건수만 남긴다
 			log.warn("분석이 끊긴 PENDING 답변을 FAILED로 되돌렸습니다: {}건", recovered);

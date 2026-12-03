@@ -1,5 +1,7 @@
 package com.example.iknewit.user;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -40,7 +42,7 @@ class UserControllerTest {
 		return userRepository.saveAndFlush(User.builder()
 			.email("me-" + UUID.randomUUID() + "@example.com")
 			.passwordHash("{bcrypt}x")
-			.nickname(nickname)
+			.nickname(TestNicknames.unique(nickname))
 			.provider(AuthProvider.EMAIL)
 			.build());
 	}
@@ -57,7 +59,7 @@ class UserControllerTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.id").value(user.getId()))
 			.andExpect(jsonPath("$.email").value(user.getEmail()))
-			.andExpect(jsonPath("$.nickname").value("홍길동"))
+			.andExpect(jsonPath("$.nickname").value(user.getNickname()))
 			.andExpect(jsonPath("$.provider").value("EMAIL"))
 			.andExpect(jsonPath("$.onboardingCompleted").value(false))
 			.andExpect(jsonPath("$.timezone").value("Asia/Seoul"));
@@ -143,8 +145,9 @@ class UserControllerTest {
 	@Test
 	void Google로_가입한_사용자도_조회할_수_있다() throws Exception {
 		String email = "google-" + UUID.randomUUID() + "@gmail.com";
+		String unique = TestNicknames.unique("지호");
 		AuthResult login = socialAuthService.loginOrSignup(new GoogleOAuth2UserInfo(Map.of(
-			"sub", "g-" + UUID.randomUUID(), "email", email, "email_verified", true, "name", "홍 지호")));
+			"sub", "g-" + UUID.randomUUID(), "email", email, "email_verified", true, "name", "홍 " + unique)));
 
 		MvcResult result = mockMvc.perform(get("/users/me")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + login.accessToken()))
@@ -153,7 +156,7 @@ class UserControllerTest {
 		String body = result.getResponse().getContentAsString();
 		assertThat((String) JsonPath.read(body, "$.provider")).isEqualTo("GOOGLE");
 		assertThat((String) JsonPath.read(body, "$.email")).isEqualTo(email);
-		assertThat((String) JsonPath.read(body, "$.nickname")).isEqualTo("홍지호");
+		assertThat((String) JsonPath.read(body, "$.nickname")).isEqualTo("홍" + unique);
 		assertThat((Boolean) JsonPath.read(body, "$.onboardingCompleted")).isFalse();
 	}
 
@@ -163,9 +166,9 @@ class UserControllerTest {
 		User second = saveEmailUser("두번째");
 
 		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(first)))
-			.andExpect(jsonPath("$.nickname").value("첫번째"));
+			.andExpect(jsonPath("$.nickname").value(first.getNickname()));
 		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(second)))
-			.andExpect(jsonPath("$.nickname").value("두번째"));
+			.andExpect(jsonPath("$.nickname").value(second.getNickname()));
 	}
 
 	@Test

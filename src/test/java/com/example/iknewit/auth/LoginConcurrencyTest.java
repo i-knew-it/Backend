@@ -1,5 +1,7 @@
 package com.example.iknewit.auth;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.iknewit.auth.dto.LoginRequest;
@@ -80,7 +82,7 @@ class LoginConcurrencyTest {
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("login-race-" + UUID.randomUUID() + "@example.com")
 			.passwordHash(passwordEncoder.encode(OLD_PASSWORD))
-			.nickname("경쟁테스트")
+			.nickname(TestNicknames.unique("경쟁테스트"))
 			.provider(AuthProvider.EMAIL)
 			.build());
 		createdUserIds.add(user.getId());
@@ -301,7 +303,7 @@ class LoginConcurrencyTest {
 		String providerId = "google-race-" + UUID.randomUUID();
 		User user = userRepository.saveAndFlush(User.builder()
 			.email("social-race-" + UUID.randomUUID() + "@example.com")
-			.nickname("소셜경쟁")
+			.nickname(TestNicknames.unique("소셜경쟁"))
 			.provider(AuthProvider.GOOGLE)
 			.providerId(providerId)
 			.build());

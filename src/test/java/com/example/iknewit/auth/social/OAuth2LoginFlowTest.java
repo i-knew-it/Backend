@@ -1,5 +1,7 @@
 package com.example.iknewit.auth.social;
 
+import com.example.iknewit.common.TestNicknames;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
@@ -113,7 +115,7 @@ class OAuth2LoginFlowTest {
 	@Test
 	void 같은_이메일의_일반_계정이_있으면_EMAIL_ALREADY_EXISTS로_프론트에_알린다() throws Exception {
 		String email = uniqueEmail();
-		userRepository.saveAndFlush(User.builder().email(email).passwordHash("{bcrypt}x").nickname("기존회원")
+		userRepository.saveAndFlush(User.builder().email(email).passwordHash("{bcrypt}x").nickname(TestNicknames.unique("기존회원"))
 			.provider(AuthProvider.EMAIL).build());
 		MockHttpServletResponse response = new MockHttpServletResponse();
 
