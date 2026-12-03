@@ -1,0 +1,85 @@
+package com.example.iknewit.ai;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.stereotype.Service;
+
+/**
+ * Claude(Anthropic)로 꼬리 질문 대화를 이어 가며 응답을 스트리밍한다. 모델과 최대 토큰은 피드백 분석과 같은
+ * 설정(ai.feedback)을 쓴다. 피드백 분석({@link ClaudeService})과 클래스를 나눠서, 제공자를 각각 따로 바꿀 수 있고
+ * 한쪽을 가짜로 바꿔 테스트할 때 다른 쪽이 영향을 받지 않는다.
+ * 호출 실패와 빈 응답은 {@link AiFeedbackException}으로 통일하고, 토큰을 이미 썼다면 사용량을 함께 담는다.
+ */
+@Service
+public class ClaudeChatService implements AiChatService {
+
+	// 스트리밍 조각 사이에 이 시간 동안 아무것도 오지 않으면 멈춘 것으로 보고 호출을 끊는다
+	private static final Duration STREAM_IDLE_TIMEOUT = Duration.ofSeconds(30);
+
+	private final ChatModel chatModel;
+	private final AiProperties properties;
+
+	public ClaudeChatService(ChatModel chatModel, AiProperties properties) {
+		this.chatModel = chatModel;
+		this.properties = properties;
+	}
+
+	@Override
+	public ChatReply stream(String systemPrompt, List<ChatTurn> turns, Consumer<String> onText) {
+		List<Message> messages = new ArrayList<>();
+		messages.add(new SystemMessage(systemPrompt));
+		for (ChatTurn turn : turns) {
+			messages.add(turn.role() == ChatTurn.Role.USER
+				? new UserMessage(turn.content()) : new AssistantMessage(turn.content()));
+		}
+		Prompt prompt = new Prompt(messages, ClaudeSupport.options(properties));
+
+		StringBuilder text = new StringBuilder();
+		TokenUsage usage = null;
+		// Stream을 닫으면 아직 오고 있는 AI 응답 수신이 취소된다. onText가 예외를 던지는 경우(클라이언트가 끊김)에
+		// 끝까지 받아서 토큰을 더 쓰는 일이 없도록 try-with-resources로 감싼다
+		try (Stream<ChatResponse> chunks = chatModel.stream(prompt).timeout(STREAM_IDLE_TIMEOUT).toStream()) {
+			for (Iterator<ChatResponse> it = chunks.iterator(); it.hasNext();) {
+				ChatResponse chunk = it.next();
+				String piece = textOf(chunk);
+				if (piece != null && !piece.isEmpty()) {
+					text.append(piece);
+					onText.accept(piece);
+				}
+				TokenUsage chunkUsage = ClaudeSupport.usageOf(chunk);
+				if (chunkUsage != null) {
+					usage = chunkUsage;
+				}
+			}
+		} catch (ChatStreamAbortedException e) {
+			// onText가 던진 예외(클라이언트 연결 끊김 등)는 AI 호출 실패와 구분해서 그대로 전달한다
+			throw e;
+		} catch (RuntimeException e) {
+			// 호출이 중간에 실패했다. 토큰 사용량은 마지막에 오는 경우가 많아 알 수 없다
+			throw new AiFeedbackException("AI 호출에 실패했습니다.", e, null);
+		}
+		if (text.toString().isBlank()) {
+			// 호출은 성공했는데 쓸 수 있는 응답이 없다: 토큰은 이미 썼다
+			throw new AiFeedbackException("AI 응답이 비어 있습니다.", null, usage);
+		}
+		return new ChatReply(text.toString(), usage);
+	}
+
+	// 스트리밍 조각 하나의 텍스트. 텍스트가 없는 조각(시작·종료 신호 등)은 null
+	private String textOf(ChatResponse chunk) {
+		Generation generation = chunk == null ? null : chunk.getResult();
+		return generation != null && generation.getOutput() != null ? generation.getOutput().getText() : null;
+	}
+}
