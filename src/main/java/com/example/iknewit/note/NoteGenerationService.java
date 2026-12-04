@@ -71,8 +71,8 @@ public class NoteGenerationService {
 		this.aiNoteService = aiNoteService;
 		this.promptBuilder = promptBuilder;
 		this.writeTemplate = new TransactionTemplate(transactionManager);
+		// 입력을 읽는 트랜잭션은 답변 행을 잠그므로(SELECT ... FOR UPDATE) 읽기 전용일 수 없다(PostgreSQL이 거부한다)
 		this.readTemplate = new TransactionTemplate(transactionManager);
-		this.readTemplate.setReadOnly(true);
 	}
 
 	public void generateNote(String answerId) {
@@ -97,19 +97,24 @@ public class NoteGenerationService {
 
 	/**
 	 * 생성에 필요한 내용을 읽는다. 대상이 없거나 이미 PENDING이 아니면(다른 작업이 처리함) 비어 있는 값을 돌려준다.
+	 * 가장 먼저 답변 행을 잠근다. 채팅 저장(ChatService.commit)도 같은 잠금 아래에서 메시지를 저장하므로, 진행 중인 채팅 저장이
+	 * 끝난 뒤에 대화를 읽게 된다. 잠그지 않으면 학습 완료 시각보다 앞서 저장을 시작했지만 아직 커밋되지 않은 메시지를
+	 * 처음 생성이 놓치고, 나중의 재생성에서는 읽어서 두 입력이 달라진다. 잠금은 이 읽기 트랜잭션이 끝날 때 풀리고
+	 * AI 호출은 그 뒤에 하므로 DB를 붙잡지 않는다. 학습 완료(사용자 행 잠금)와 답변 수정(사용자 행 → 답변 행)과도
+	 * 잠금 순서가 겹치지 않아 교착이 없다.
 	 */
 	private Optional<NoteSource> load(String answerId) {
+		Optional<Answer> answer = answerRepository.findByIdForUpdate(answerId);
+		if (answer.isEmpty()) {
+			log.warn("노트 생성 대상 답변이 없습니다: answerId={}", answerId);
+			return Optional.empty();
+		}
 		Optional<LearningNote> note = noteRepository.findByAnswerId(answerId);
 		if (note.isEmpty()) {
 			log.warn("노트 생성 대상 노트가 없습니다: answerId={}", answerId);
 			return Optional.empty();
 		}
 		if (note.get().getStatus() != NoteStatus.PENDING) {
-			return Optional.empty();
-		}
-		Optional<Answer> answer = answerRepository.findByIdAndDeletedAtIsNull(answerId);
-		if (answer.isEmpty()) {
-			log.warn("노트 생성 대상 답변이 없습니다: answerId={}", answerId);
 			return Optional.empty();
 		}
 		// 질문이 없으면 노트를 만들 수 없다. 읽기 전용 트랜잭션이라 여기서 상태를 바꾸지 않고 예외를 던지면,

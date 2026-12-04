@@ -32,6 +32,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -39,6 +44,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 노트 생성(NoteGenerationService, NoteGenerator)의 결과 기록을 검증한다. AI는 가짜(AiNoteService)로 대체한다.
@@ -69,6 +76,8 @@ class NoteGenerationServiceTest {
 	ChatMessageRepository chatMessageRepository;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
+	@Autowired
+	PlatformTransactionManager transactionManager;
 	@MockitoBean
 	AiNoteService aiNoteService;
 
@@ -280,6 +289,54 @@ class NoteGenerationServiceTest {
 		assertThat(user.getAllValues().get(1)).isEqualTo(user.getAllValues().get(0));
 		assertThat(user.getAllValues().get(1)).contains("완료 전 질문").doesNotContain("완료 뒤");
 		assertThat(statusOf(f.answer())).isEqualTo("COMPLETED");
+	}
+
+	@Test
+	void 진행_중인_채팅_저장이_끝날_때까지_기다렸다가_확정된_대화를_입력으로_쓴다() throws Exception {
+		Fixture f = fixture();
+		when(aiNoteService.generate(anyString(), anyString())).thenReturn(new NoteResult(NOTE_CONTENT, null));
+		TransactionTemplate tx = new TransactionTemplate(transactionManager);
+		CountDownLatch locked = new CountDownLatch(1);
+		CountDownLatch commit = new CountDownLatch(1);
+		ExecutorService pool = Executors.newFixedThreadPool(2);
+		try {
+			// 채팅 저장(ChatService.commit)처럼 답변 행을 잠근 채 메시지를 저장했지만 아직 커밋하지 않은 트랜잭션.
+			// 메시지의 저장 시각은 학습 완료 시각보다 앞선다(완료 직전에 저장을 시작한 대화)
+			Future<?> chatTx = pool.submit(() -> tx.executeWithoutResult(status -> {
+				answerRepository.findByIdForUpdate(f.answer().getId());
+				ChatMessage saved = chatMessageRepository.saveAndFlush(ChatMessage.builder()
+					.answer(answerRepository.getReferenceById(f.answer().getId())).role(ChatRole.USER)
+					.content("커밋 직전의 질문").build());
+				jdbcTemplate.update("update chat_messages set created_at = (select created_at from learning_notes "
+					+ "where answer_id = ?) - interval '1 hour' where id = ?", f.answer().getId(), saved.getId());
+				locked.countDown();
+				try {
+					commit.await(15, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}));
+			assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+			Future<?> generation = pool.submit(() -> service.generateNote(f.answer().getId()));
+			Thread.sleep(700);
+			// 채팅 저장이 답변 행을 잡고 있는 동안 생성은 입력을 읽지 못하고 기다린다(AI도 아직 부르지 않는다)
+			assertThat(generation.isDone()).as("채팅 저장이 끝나기 전에는 기다려야 한다").isFalse();
+			verifyNoInteractions(aiNoteService);
+
+			commit.countDown();
+			chatTx.get(10, TimeUnit.SECONDS);
+			generation.get(10, TimeUnit.SECONDS);
+
+			// 커밋된 뒤에 읽으므로 그 메시지가 입력에 들어간다(잠그지 않으면 아직 보이지 않아 빠진다)
+			ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+			verify(aiNoteService).generate(anyString(), user.capture());
+			assertThat(user.getValue()).contains("<chat_message>커밋 직전의 질문</chat_message>");
+			assertThat(statusOf(f.answer())).isEqualTo("COMPLETED");
+		} finally {
+			commit.countDown();
+			pool.shutdownNow();
+		}
 	}
 
 	@Test
