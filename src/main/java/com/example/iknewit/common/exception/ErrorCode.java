@@ -32,6 +32,9 @@ public enum ErrorCode {
 	FEEDBACK_NOT_READY(HttpStatus.CONFLICT, "피드백이 아직 준비되지 않아 학습을 완료할 수 없습니다."),
 	// 답변 수정: 학습을 완료한 답변은 스트릭·노트·카드가 이미 반영돼 있어 고칠 수 없다
 	ANSWER_ALREADY_COMPLETED(HttpStatus.CONFLICT, "학습을 완료한 답변은 수정할 수 없습니다."),
+	// 학습 노트: 내 답변이지만 노트가 없는 경우(학습 완료 전이거나 이 기능 이전에 완료)와, FAILED가 아니라 다시 만들 수 없는 경우
+	NOTE_NOT_FOUND(HttpStatus.NOT_FOUND, "학습 노트가 아직 없습니다. 학습을 완료하면 노트가 만들어집니다."),
+	NOTE_NOT_REGENERABLE(HttpStatus.CONFLICT, "지금은 노트를 다시 만들 수 없습니다."),
 	// 꼬리 질문 대화
 	CHAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "이 답변에서 할 수 있는 대화 횟수를 모두 사용했습니다."),
 	// 같은 답변에 동시에 보낸 다른 요청이 먼저 처리된 경우. 대화를 다시 불러온 뒤 보내면 된다

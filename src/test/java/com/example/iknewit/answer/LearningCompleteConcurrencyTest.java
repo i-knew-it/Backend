@@ -4,6 +4,7 @@ import com.example.iknewit.common.TestNicknames;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.iknewit.ai.AiNoteService;
 import com.example.iknewit.answer.dto.CompleteResponse;
 import com.example.iknewit.common.LevelType;
 import com.example.iknewit.question.Question;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /**
  * 학습 완료가 동시에 와도 스트릭이 한 번만, 그리고 덮어써져 사라지지 않고 반영되는지 검증한다.
@@ -53,13 +55,25 @@ class LearningCompleteConcurrencyTest {
 	AnswerRepository answerRepository;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
+	// 학습을 완료하면 노트 생성이 비동기로 시작되므로 실제 AI를 부르지 않도록 가짜로 바꾼다(null을 돌려줘서 노트는 FAILED가 된다)
+	@MockitoBean
+	AiNoteService aiNoteService;
 
 	private final String tag = "LC-" + UUID.randomUUID().toString().substring(0, 8);
 	private final List<String> createdUserIds = new ArrayList<>();
 
 	@AfterEach
 	void cleanUp() {
+		// 비동기로 돌던 노트 생성이 끝나기를 잠깐 기다린 뒤 지운다(진행 중인 생성이 지운 행을 갱신하지 않게)
+		try {
+			Thread.sleep(500);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 		for (String userId : createdUserIds) {
+			String answers = "(select id from answers where user_id = ?)";
+			jdbcTemplate.update("delete from learning_notes where answer_id in " + answers, userId);
+			jdbcTemplate.update("delete from ai_usage_logs where answer_id in " + answers, userId);
 			jdbcTemplate.update("delete from answers where user_id = ?", userId);
 			jdbcTemplate.update("delete from user_streaks where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);

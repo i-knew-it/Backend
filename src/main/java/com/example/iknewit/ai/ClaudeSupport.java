@@ -16,9 +16,14 @@ final class ClaudeSupport {
 	// 판정 JSON이나 짧은 대화 응답을 바로 내면 되는 작업이라 thinking은 끈다(응답에 thinking 블록이 섞이지 않게 하고
 	// 출력 토큰도 아낀다)
 	static AnthropicChatOptions options(AiProperties properties) {
+		return options(properties, properties.maxTokens());
+	}
+
+	// 응답 길이가 다른 작업(학습 노트처럼 긴 마크다운)은 최대 토큰을 따로 정한다. 모델은 같다
+	static AnthropicChatOptions options(AiProperties properties, int maxTokens) {
 		return AnthropicChatOptions.builder()
 			.model(com.anthropic.models.messages.Model.of(properties.model()))
-			.maxTokens(properties.maxTokens())
+			.maxTokens(maxTokens)
 			.thinkingDisabled()
 			.build();
 	}
