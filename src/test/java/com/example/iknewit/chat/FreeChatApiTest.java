@@ -94,6 +94,7 @@ class FreeChatApiTest {
 	void cleanUp() {
 		for (String userId : userIds) {
 			jdbcTemplate.update("delete from free_chat_messages where user_id = ?", userId);
+			jdbcTemplate.update("delete from free_chat_daily_usage where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);
 		}
 		for (String id : jdbcTemplate.queryForList("select id from ai_usage_logs where answer_id is null", String.class)) {
