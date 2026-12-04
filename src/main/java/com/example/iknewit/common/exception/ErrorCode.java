@@ -16,6 +16,8 @@ public enum ErrorCode {
 	UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "로그인이 필요합니다."),
 	FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
 	TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
+	// 자유 채팅의 일일 사용 한도(AI 호출 비용 통제). 기다리면 풀리는 TOO_MANY_REQUESTS와 달리 날짜가 바뀌어야 풀린다
+	CHAT_DAILY_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "오늘 사용할 수 있는 채팅 횟수를 모두 사용했습니다. 내일 다시 이용해주세요."),
 	// 만료·이미 사용됨·존재하지 않음을 구분하지 않는다 (토큰 추측 단서를 주지 않기 위해)
 	INVALID_RESET_TOKEN(HttpStatus.BAD_REQUEST, "재설정 링크가 만료되었거나 이미 사용되었습니다. 다시 요청해주세요."),
 	// 온보딩·오늘의 질문

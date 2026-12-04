@@ -24,27 +24,28 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 꼬리 질문 대화의 DB 쪽 일: 이력 조회, 요청 검증과 AI에 보낼 대화 구성, 응답 저장.
+ * 답변 채팅(답변 맥락을 아는 대화)의 DB 쪽 일: 이력 조회, 요청 검증과 AI에 보낼 대화 구성, 응답 저장.
  * AI 호출은 여기서 하지 않는다(DB 트랜잭션·커넥션을 붙잡지 않도록 {@link ChatStreamer}가 트랜잭션 밖에서 호출한다).
+ * 대화는 항상 사용자가 먼저 시작한다(AI가 먼저 말하지 않는다). 질문·답변·피드백 요약은 시스템 프롬프트에 맥락으로 담긴다.
  */
 @Service
 public class ChatService {
 
-	// 답변 하나에서 사용자가 보낼 수 있는 메시지 수(AI가 먼저 던지는 첫 꼬리 질문은 세지 않는다). 대화가 길어질수록
-	// 이력 전체를 매번 AI에 보내므로 비용과 남용을 함께 막는 한도다
+	// 답변 하나에서 사용자가 보낼 수 있는 메시지 수. 대화가 길어질수록 이력 전체를 매번 AI에 보내므로 비용과 남용을
+	// 함께 막는 한도다
 	static final int MAX_USER_MESSAGES = 5;
 	static final int MAX_CONTENT_LENGTH = 500;
 
 	/**
-	 * AI 호출 전에 검증을 마치고 만든 한 번의 대화 차례.
-	 * userContent가 null이면 대화를 시작하는 호출(AI가 첫 꼬리 질문을 한다)이다.
+	 * AI 호출 전에 검증을 마치고 만든 한 번의 대화 차례. userContent는 이번에 보낸 사용자 메시지(앞뒤 공백을 뺀 값)다.
 	 * expectedLastMessageId는 준비할 때 본 마지막 메시지 id(대화가 비어 있었다면 null)로, 저장할 때 그사이 다른 요청이
 	 * 대화를 바꾸지 않았는지 확인하는 기준이다.
 	 * feedbackAttempt는 준비할 때 본 피드백 시도 번호로, 그사이 답변이 수정되지 않았는지(수정하면 번호가 올라가고 대화가 지워진다)
 	 * 저장할 때 확인하는 기준이다. 대화가 비어 있던 첫 호출은 마지막 메시지 id만으로는 수정을 알 수 없어서 필요하다.
+	 * systemPrompt는 역할 안내와 답변 맥락(질문·답변·피드백 요약)이 담긴 시스템 프롬프트다.
 	 */
 	public record PreparedTurn(String answerId, String userContent, String expectedLastMessageId,
-		int feedbackAttempt, List<ChatTurn> turns) {
+		int feedbackAttempt, String systemPrompt, List<ChatTurn> turns) {
 	}
 
 	private final UserRepository userRepository;
@@ -81,47 +82,80 @@ public class ChatService {
 
 	/**
 	 * 검증 순서: 길이(400) → 본인 답변(403) → 피드백 완료(409 FEEDBACK_NOT_READY) → 빈 메시지(400)·한도(409).
-	 * 대화를 시작하는 첫 호출(저장된 메시지가 없을 때)은 content를 생략할 수 있고, 보냈더라도 쓰지 않는다
-	 * (AI가 질문·답변·피드백만 보고 첫 꼬리 질문을 만든다). 이후 호출은 빈 content를 받지 않는다.
+	 * 모든 호출에 content가 필요하다(1~500자). AI가 먼저 말하지 않으므로 대화는 항상 사용자 메시지로 시작한다.
+	 * 이력의 첫 턴이 AI 응답이면(AI가 먼저 질문을 던지던 예전 방식으로 저장된 대화) 그 턴은 AI에 보내지 않는다.
 	 */
 	@Transactional(readOnly = true)
 	public PreparedTurn prepare(String userId, String answerId, String rawContent) {
-		String content = rawContent == null ? "" : rawContent.trim();
+		String content = ChatContent.normalize(rawContent);
 		if (content.length() > MAX_CONTENT_LENGTH) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "메시지는 " + MAX_CONTENT_LENGTH + "자 이하로 입력해주세요.");
+		}
+		// NUL(U+0000)은 PostgreSQL text에 저장할 수 없어서, 거르지 않으면 AI 응답을 다 받은 뒤 저장에서 실패해 토큰만 쓴다
+		if (ChatContent.containsNul(content)) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, ChatContent.INVALID_CHARACTER_MESSAGE);
 		}
 		requireActiveUser(userId);
 		Answer answer = findOwned(userId, answerId);
 		if (answer.getFeedbackStatus() != FeedbackStatus.COMPLETED) {
 			throw new ApiException(ErrorCode.FEEDBACK_NOT_READY, "피드백이 아직 준비되지 않아 대화를 시작할 수 없습니다.");
 		}
+		if (content.isEmpty()) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "메시지를 입력해주세요.");
+		}
 
 		List<ChatMessage> history = chatMessageRepository.findByAnswerIdOrderByIdAsc(answerId);
-		boolean start = history.isEmpty();
-		if (!start) {
-			if (content.isEmpty()) {
-				throw new ApiException(ErrorCode.VALIDATION_ERROR, "메시지를 입력해주세요.");
-			}
-			long userMessages = history.stream().filter(message -> message.getRole() == ChatRole.USER).count();
-			if (userMessages >= MAX_USER_MESSAGES) {
-				throw new ApiException(ErrorCode.CHAT_LIMIT_EXCEEDED);
-			}
+		long userMessages = history.stream().filter(message -> message.getRole() == ChatRole.USER).count();
+		if (userMessages >= MAX_USER_MESSAGES) {
+			throw new ApiException(ErrorCode.CHAT_LIMIT_EXCEEDED);
 		}
 
 		Question question = questionRepository.findById(answer.getQuestionId())
 			.orElseThrow(() -> new IllegalStateException("대화에 쓸 질문이 없습니다: " + answer.getQuestionId()));
 		List<ChatTurn> turns = new ArrayList<>();
-		turns.add(ChatTurn.user(contextMessage(question, answer)));
 		for (ChatMessage message : history) {
 			turns.add(message.getRole() == ChatRole.USER
 				? ChatTurn.user(promptBuilder.userMessage(message.getContent()))
 				: ChatTurn.assistant(message.getContent()));
 		}
-		if (!start) {
-			turns.add(ChatTurn.user(promptBuilder.userMessage(content)));
-		}
-		String lastMessageId = start ? null : history.get(history.size() - 1).getId();
-		return new PreparedTurn(answerId, start ? null : content, lastMessageId, answer.getFeedbackAttempt(), turns);
+		turns.add(ChatTurn.user(promptBuilder.userMessage(content)));
+		String lastMessageId = history.isEmpty() ? null : history.get(history.size() - 1).getId();
+		return new PreparedTurn(answerId, content, lastMessageId, answer.getFeedbackAttempt(),
+			answerContext(question, answer), ChatTurn.startingWithUser(turns));
+	}
+
+	/**
+	 * 준비한 대화를 {@link ChatStreamer}가 스트리밍할 수 있는 형태로 바꾼다(저장과 사용량 기록은 이 서비스가 한다).
+	 * service는 스프링이 만든 프록시여야 한다. 이 클래스 안의 this로 commit을 부르면 프록시를 거치지 않아
+	 * {@code @Transactional}이 적용되지 않으므로, 프록시를 가진 호출자(컨트롤러)가 자기 서비스를 넘겨서 정적으로 만든다.
+	 */
+	public static StreamableChat streamable(ChatService service, PreparedTurn turn) {
+		return new StreamableChat() {
+			@Override
+			public String logKey() {
+				return "answer=" + turn.answerId();
+			}
+
+			@Override
+			public String systemPrompt() {
+				return turn.systemPrompt();
+			}
+
+			@Override
+			public List<ChatTurn> turns() {
+				return turn.turns();
+			}
+
+			@Override
+			public ChatMessageResponse commit(String userId, ChatReply reply, BooleanSupplier claimWrite) {
+				return service.commit(userId, turn, reply, claimWrite);
+			}
+
+			@Override
+			public void recordUsage(TokenUsage usage) {
+				service.recordUsage(turn.answerId(), usage);
+			}
+		};
 	}
 
 	/**
@@ -154,10 +188,8 @@ public class ChatService {
 		}
 
 		// 사용자 메시지를 먼저 저장해서 ULID(저장 순서)가 사용자 → AI 순서가 되게 한다
-		if (turn.userContent() != null) {
-			chatMessageRepository.saveAndFlush(ChatMessage.builder()
-				.answer(answer).role(ChatRole.USER).content(turn.userContent()).build());
-		}
+		chatMessageRepository.saveAndFlush(ChatMessage.builder()
+			.answer(answer).role(ChatRole.USER).content(turn.userContent()).build());
 		ChatMessage assistant = chatMessageRepository.saveAndFlush(ChatMessage.builder()
 			.answer(answer).role(ChatRole.ASSISTANT).content(reply.text().trim()).build());
 		saveUsage(turn.answerId(), reply.usage());
@@ -183,8 +215,8 @@ public class ChatService {
 			.build());
 	}
 
-	// 질문, 사용자 답변, AI 피드백 요약(맞은 부분·빠뜨린 부분·개념 오류의 사유)으로 대화의 첫 USER 턴을 만든다
-	private String contextMessage(Question question, Answer answer) {
+	// 질문, 사용자 답변, AI 피드백 요약(맞은 부분·빠뜨린 부분·개념 오류의 사유)으로 시스템 프롬프트를 만든다
+	private String answerContext(Question question, Answer answer) {
 		List<String> correct = new ArrayList<>();
 		List<String> missing = new ArrayList<>();
 		List<String> wrong = new ArrayList<>();
@@ -198,7 +230,7 @@ public class ChatService {
 				}
 			}
 		}
-		return promptBuilder.contextMessage(question.getContent(), answer.getContent(), correct, missing, wrong);
+		return promptBuilder.answerChatSystemPrompt(question.getContent(), answer.getContent(), correct, missing, wrong);
 	}
 
 	// Access Token은 DB를 확인하지 않으므로, 토큰이 유효해도 그 사이 탈퇴(soft delete)한 계정일 수 있다.
