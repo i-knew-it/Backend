@@ -51,6 +51,25 @@ public class ChatStreamer {
 	}
 
 	/**
+	 * 스트림을 시작하기 전의 허가 단계. 사용자의 스트림 슬롯을 얻은 **직후**, AI를 부르기 **전에** 한 번 호출된다.
+	 * 거절하려면 ApiException을 던진다(슬롯은 풀리고 그 예외가 그대로 전달된다). 돌려주는 Runnable은 허가를 받은 뒤
+	 * 스트림을 끝내 시작하지 못했을 때(서버 전체의 동시 스트림 한도 초과) 허가한 것을 되돌리는 동작이다.
+	 *
+	 * 슬롯을 먼저 얻은 뒤에 허가를 받으므로 같은 사용자의 허가 단계는 서로 겹치지 않는다. 자유 채팅의 일일 횟수 예약이
+	 * 여기서 일어나서, 스트림이 이미 진행 중이라 거절될 요청이 횟수를 잠깐 쥐었다가 놓는 일이 없다(그 사이에 온 같은
+	 * 사용자의 요청이 잘못 한도 초과로 거절되는 일도 없다).
+	 */
+	@FunctionalInterface
+	public interface Admission {
+
+		/** 아무것도 하지 않고 항상 허가한다(답변 채팅). */
+		Admission NONE = () -> () -> {
+		};
+
+		Runnable admit();
+	}
+
+	/**
 	 * 스트림 하나의 진행 상태. OPEN(진행 중) → CLOSED(저장 전에 종료됨) 또는 WRITING(저장을 시작함)으로만 바뀌고,
 	 * 한 번 바뀌면 되돌아가지 않는다. 종료 알림과 저장 시작이 같은 전환을 두고 겨루므로 둘 중 하나만 이긴다.
 	 */
@@ -86,13 +105,22 @@ public class ChatStreamer {
 	 * 스트림을 시작한다. AI 호출과 저장은 별도 스레드에서 하고, 컨트롤러는 돌려받은 emitter를 그대로 응답으로 쓴다.
 	 */
 	public SseEmitter start(String userId, StreamableChat chat) {
-		return start(userId, chat, new SseEmitter(STREAM_TIMEOUT_MS));
+		return start(userId, chat, Admission.NONE, new SseEmitter(STREAM_TIMEOUT_MS));
+	}
+
+	/** 허가 단계(예: 자유 채팅의 일일 횟수 예약)를 거쳐 스트림을 시작한다. {@link Admission} 참고. */
+	public SseEmitter start(String userId, StreamableChat chat, Admission admission) {
+		return start(userId, chat, admission, new SseEmitter(STREAM_TIMEOUT_MS));
 	}
 
 	/**
 	 * 테스트에서 전송 실패 같은 상황을 만들 수 있도록 emitter를 받는 시작 지점. 운영 코드는 위 메서드만 쓴다.
 	 */
 	SseEmitter start(String userId, StreamableChat chat, SseEmitter emitter) {
+		return start(userId, chat, Admission.NONE, emitter);
+	}
+
+	SseEmitter start(String userId, StreamableChat chat, Admission admission, SseEmitter emitter) {
 		// 한 사용자가 동시에 여러 스트림을 열어 전용 풀을 독차지하거나 같은 질문으로 AI를 여러 번 부르지 못하게,
 		// 사용자당 진행 중인 스트림은 1개로 제한한다(AI 호출 전에 거절). 서버 메모리 기준이라 서버를 늘리면 Redis 등이 필요하다
 		if (!inFlightUsers.add(userId)) {
@@ -115,6 +143,14 @@ public class ChatStreamer {
 				inFlightUsers.remove(userId);
 			}
 		};
+		// 슬롯을 얻은 뒤에 허가를 받는다(같은 사용자의 허가가 겹치지 않는다). 거절하면 슬롯을 풀고 그 예외를 그대로 전달한다
+		Runnable rollback;
+		try {
+			rollback = admission.admit();
+		} catch (RuntimeException e) {
+			release.run();
+			throw e;
+		}
 		try {
 			executor.execute(() -> {
 				try {
@@ -124,7 +160,8 @@ public class ChatStreamer {
 				}
 			});
 		} catch (RejectedExecutionException e) {
-			// 동시에 진행 중인 스트림이 한도를 넘었다
+			// 동시에 진행 중인 스트림이 한도를 넘었다. AI를 부르지 않았으므로 허가한 것을 되돌린다
+			rollbackQuietly(rollback, chat);
 			release.run();
 			throw new ApiException(ErrorCode.AI_CHAT_FAILED);
 		}
@@ -184,6 +221,17 @@ public class ChatStreamer {
 				recordUsageQuietly(chat, reply.usage());
 			}
 			fail(emitter, release, ErrorCode.AI_CHAT_FAILED, ErrorCode.AI_CHAT_FAILED.getMessage());
+		}
+	}
+
+	// 허가를 되돌리다 실패해도 호출한 쪽에 가야 할 원래 오류(503)를 가리지 않는다. 되돌리지 못한 허가는 로그로 남기고,
+	// 어떤 허가였는지는 되돌리는 쪽(예: FreeChatUsageLimiter)이 자기 로그에 남긴다
+	private void rollbackQuietly(Runnable rollback, StreamableChat chat) {
+		try {
+			rollback.run();
+		} catch (RuntimeException e) {
+			log.error("채팅 허가를 되돌리지 못했습니다(원래 오류를 그대로 전달한다): chat={}, error={}", chat.logKey(),
+				e.getClass().getSimpleName());
 		}
 	}
 

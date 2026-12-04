@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.example.iknewit.ai.AiChatService;
+import com.example.iknewit.ai.AiUsageLogRepository;
 import com.example.iknewit.ai.ChatReply;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.auth.jwt.JwtProvider;
@@ -35,9 +36,9 @@ import org.springframework.test.web.servlet.MvcResult;
  * 로컬 DB와 local 프로필 필요.
  */
 // 설정이 다른 클래스는 스프링 컨텍스트를 따로 캐시하고 컨텍스트마다 연결 풀이 연결을 잡아 둔다. 로컬 DB의 최대 연결 수(100)를
-// 넘지 않도록 이 컨텍스트의 풀은 작게 둔다
-@SpringBootTest(properties = {"chat.free.daily-limit=0", "spring.datasource.hikari.maximum-pool-size=3",
-	"spring.datasource.hikari.minimum-idle=1"})
+// 넘지 않도록 풀은 작게 두고, FreeChatApiTest와 속성·가짜 빈 구성을 똑같이 해서 컨텍스트를 공유한다
+@SpringBootTest(properties = {"chat.free.daily-limit=0", "spring.datasource.hikari.connection-timeout=5000",
+	"spring.datasource.hikari.maximum-pool-size=5", "spring.datasource.hikari.minimum-idle=1"})
 @AutoConfigureMockMvc
 class FreeChatUnlimitedTest {
 
@@ -53,6 +54,9 @@ class FreeChatUnlimitedTest {
 	JdbcTemplate jdbcTemplate;
 	@MockitoBean
 	AiChatService aiChatService;
+	// 가짜 AI의 토큰 사용량 로그가 DB에 쌓이지 않도록 저장소를 가짜로 바꾼다(FreeChatApiTest와 같은 구성)
+	@MockitoBean
+	AiUsageLogRepository usageLogRepository;
 
 	private String userId;
 

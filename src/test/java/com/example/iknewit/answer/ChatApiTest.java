@@ -469,6 +469,51 @@ class ChatApiTest {
 	}
 
 	@Test
+	void 유니코드_공백만_있는_메시지는_AI를_부르기_전에_400이다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+
+		// 전각 공백(U+3000), NBSP(U+00A0), 제로 폭 공백(U+200B), BOM(U+FEFF)만 있는 메시지. JSON 이스케이프로 보낸다
+		for (String body : new String[] {"{\"content\":\"\\u3000\"}", "{\"content\":\"\\u00a0\\u3000\\u00a0\"}",
+			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}"}) {
+			MvcResult result = chat(user, answer.getId(), body);
+
+			assertThat(result.getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);
+			assertThat((String) JsonPath.read(result.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.error.code"))
+				.isEqualTo("VALIDATION_ERROR");
+		}
+		verify(aiChatService, never()).stream(any(), any(), any());
+		assertThat(saved(answer)).isEmpty();
+	}
+
+	@Test
+	void 양끝의_유니코드_공백은_지우고_메시지_안쪽은_그대로_저장하고_보낸다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+		aiReplies("응답");
+
+		send(user, answer.getId(), "\u3000\u00a0락으로  막습니다\n그리고 CAS\u200b\u3000");
+
+		assertThat(sentTurns().get(0).content()).isEqualTo("<user_message>락으로  막습니다\n그리고 CAS</user_message>");
+		assertThat(saved(answer).get(0).getContent()).isEqualTo("락으로  막습니다\n그리고 CAS");
+	}
+
+	@Test
+	void NUL_문자가_있는_메시지는_저장할_수_없으므로_AI를_부르기_전에_400이다() throws Exception {
+		User user = saveUser();
+		Answer answer = saveAnswer(user);
+
+		// JSON 이스케이프(\u0000)로 보낸 NUL. PostgreSQL text는 NUL을 저장하지 못해서, 거르지 않으면 AI 응답을 다 받은 뒤 저장에서 실패한다
+		MvcResult result = chat(user, answer.getId(), "{\"content\":\"안녕\\u0000하세요\"}");
+
+		assertThat(result.getResponse().getStatus()).isEqualTo(400);
+		assertThat((String) JsonPath.read(result.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.error.code"))
+			.isEqualTo("VALIDATION_ERROR");
+		verify(aiChatService, never()).stream(any(), any(), any());
+		assertThat(saved(answer)).isEmpty();
+	}
+
+	@Test
 	void 피드백이_COMPLETED가_아니면_409_FEEDBACK_NOT_READY다() throws Exception {
 		User user = saveUser();
 		Answer pending = saveAnswer(user);

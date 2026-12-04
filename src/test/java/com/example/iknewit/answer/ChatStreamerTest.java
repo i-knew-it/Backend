@@ -1,6 +1,7 @@
 package com.example.iknewit.answer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -19,8 +20,13 @@ import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.ChatTurn;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.answer.dto.ChatMessageResponse;
+import com.example.iknewit.common.exception.ApiException;
+import com.example.iknewit.common.exception.ErrorCode;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -124,5 +130,115 @@ class ChatStreamerTest {
 		verify(chat, times(1)).commit(eq("user-1"), any(), any());
 		verify(emitter, times(1)).send(any(SseEmitter.SseEventBuilder.class));
 		verify(chat, never()).recordUsage(any());
+	}
+
+	// ---------- 허가 단계(Admission): 스트림 슬롯을 얻은 직후, AI를 부르기 전 ----------
+
+	private void waitForIdle() throws Exception {
+		long deadline = System.currentTimeMillis() + 5000;
+		while (streamer.activeStreams() > 0 && System.currentTimeMillis() < deadline) {
+			Thread.sleep(10);
+		}
+		assertThat(streamer.activeStreams()).as("스트림 작업이 5초 안에 끝나야 한다").isZero();
+	}
+
+	@Test
+	void 허가_단계는_AI를_부르기_전에_실행된다() throws Exception {
+		List<String> order = new CopyOnWriteArrayList<>();
+		when(aiChatService.stream(anyString(), anyList(), any())).thenAnswer(invocation -> {
+			order.add("ai");
+			return new ChatReply("응답", USAGE);
+		});
+		when(chat.commit(eq("user-1"), any(), any())).thenReturn(mock(ChatMessageResponse.class));
+
+		streamer.start("user-1", chat, () -> {
+			order.add("admit");
+			return () -> {
+			};
+		});
+		verify(aiChatService, timeout(5000)).stream(anyString(), anyList(), any());
+		waitForIdle();
+
+		assertThat(order).containsExactly("admit", "ai");
+	}
+
+	@Test
+	void 허가를_거절하면_그_예외가_그대로_전달되고_AI를_부르지_않으며_슬롯은_풀린다() throws Exception {
+		assertThatThrownBy(() -> streamer.start("user-1", chat, () -> {
+			throw new ApiException(ErrorCode.CHAT_DAILY_LIMIT_EXCEEDED);
+		})).isInstanceOfSatisfying(ApiException.class,
+			e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CHAT_DAILY_LIMIT_EXCEEDED));
+		verify(aiChatService, never()).stream(any(), any(), any());
+
+		// 거절된 요청이 슬롯을 쥐고 있지 않아서 같은 사용자의 다음 요청은 429 없이 시작된다
+		when(aiChatService.stream(anyString(), anyList(), any())).thenReturn(new ChatReply("응답", USAGE));
+		when(chat.commit(eq("user-1"), any(), any())).thenReturn(mock(ChatMessageResponse.class));
+		streamer.start("user-1", chat);
+		verify(aiChatService, timeout(5000)).stream(anyString(), anyList(), any());
+		waitForIdle();
+	}
+
+	@Test
+	void 이미_진행_중인_스트림이_있어서_거절될_요청은_허가_단계를_실행하지_않는다() throws Exception {
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		when(aiChatService.stream(anyString(), anyList(), any())).thenAnswer(invocation -> {
+			started.countDown();
+			release.await(10, TimeUnit.SECONDS);
+			return new ChatReply("응답", USAGE);
+		});
+		when(chat.commit(eq("user-1"), any(), any())).thenReturn(mock(ChatMessageResponse.class));
+		ChatStreamer.Admission admission = mock(ChatStreamer.Admission.class);
+		try {
+			streamer.start("user-1", chat);
+			assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+
+			// 같은 사용자의 두 번째 요청은 슬롯을 얻지 못해 허가 단계(예: 일일 횟수 예약)에 가지 못한다
+			assertThatThrownBy(() -> streamer.start("user-1", chat, admission))
+				.isInstanceOfSatisfying(ApiException.class,
+					e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS));
+			verify(admission, never()).admit();
+		} finally {
+			release.countDown();
+		}
+		waitForIdle();
+	}
+
+	@Test
+	void 서버_전체의_동시_스트림_한도를_넘으면_허가를_되돌리고_되돌리기가_실패해도_원래_오류를_전달한다() throws Exception {
+		CountDownLatch started = new CountDownLatch(16);
+		CountDownLatch release = new CountDownLatch(1);
+		when(aiChatService.stream(anyString(), anyList(), any())).thenAnswer(invocation -> {
+			started.countDown();
+			release.await(15, TimeUnit.SECONDS);
+			return new ChatReply("응답", USAGE);
+		});
+		when(chat.commit(any(), any(), any())).thenReturn(mock(ChatMessageResponse.class));
+		try {
+			// 전용 풀의 최대(16개)만큼 서로 다른 사용자의 스트림을 막아 둔다
+			for (int i = 1; i <= 16; i++) {
+				streamer.start("blocker-" + i, chat);
+			}
+			assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+
+			// 풀이 가득 차서 시작하지 못하면 AI를 부르지 않았으므로 허가한 것을 되돌린다
+			Runnable rollback = mock(Runnable.class);
+			ChatStreamer.Admission admission = mock(ChatStreamer.Admission.class);
+			when(admission.admit()).thenReturn(rollback);
+			assertThatThrownBy(() -> streamer.start("late-1", chat, admission))
+				.isInstanceOfSatisfying(ApiException.class,
+					e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.AI_CHAT_FAILED));
+			verify(admission, times(1)).admit();
+			verify(rollback, times(1)).run();
+
+			// 되돌리기가 실패해도 호출한 쪽에는 원래 오류(503)가 간다
+			assertThatThrownBy(() -> streamer.start("late-2", chat, () -> () -> {
+				throw new IllegalStateException("되돌리기 실패");
+			})).isInstanceOfSatisfying(ApiException.class,
+				e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.AI_CHAT_FAILED));
+		} finally {
+			release.countDown();
+		}
+		waitForIdle();
 	}
 }

@@ -87,9 +87,13 @@ public class ChatService {
 	 */
 	@Transactional(readOnly = true)
 	public PreparedTurn prepare(String userId, String answerId, String rawContent) {
-		String content = rawContent == null ? "" : rawContent.trim();
+		String content = ChatContent.normalize(rawContent);
 		if (content.length() > MAX_CONTENT_LENGTH) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "메시지는 " + MAX_CONTENT_LENGTH + "자 이하로 입력해주세요.");
+		}
+		// NUL(U+0000)은 PostgreSQL text에 저장할 수 없어서, 거르지 않으면 AI 응답을 다 받은 뒤 저장에서 실패해 토큰만 쓴다
+		if (ChatContent.containsNul(content)) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, ChatContent.INVALID_CHARACTER_MESSAGE);
 		}
 		requireActiveUser(userId);
 		Answer answer = findOwned(userId, answerId);

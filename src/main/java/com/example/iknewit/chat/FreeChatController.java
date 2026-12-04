@@ -64,17 +64,14 @@ public class FreeChatController {
 		// 검증과 대화 구성은 스트림을 열기 전에 끝내서, 오류를 HTTP 상태 코드로 돌려준다
 		FreeChatService.PreparedFreeTurn turn = freeChatService.prepare(userId, request == null ? null : request.content());
 		// 일일 한도: 검증을 통과한 요청만 AI를 부르기 전에 횟수를 예약한다(검증에 실패한 요청은 횟수를 쓰지 않는다).
-		// 한도를 넘었으면 AI를 부르지 않고 429로 거절한다
-		Optional<FreeChatUsageLimiter.Reservation> reservation = usageLimiter.reserve(userId);
-		SseEmitter emitter;
-		try {
-			emitter = chatStreamer.start(userId, FreeChatService.streamable(freeChatService, userId, turn));
-		} catch (RuntimeException e) {
-			// 스트림을 시작하지 못했다(진행 중인 스트림이 있어서 429, 서버 전체의 동시 스트림 한도 503). AI를 부르지 않았으므로
-			// 예약을 되돌려서 사용자가 실제로 쓰지 않은 횟수가 줄어들지 않게 한다
-			reservation.ifPresent(usageLimiter::release);
-			throw e;
-		}
+		// 예약은 스트림 슬롯을 얻은 직후에 일어난다(ChatStreamer.Admission): 진행 중인 스트림이 있어서 거절될 요청은 예약을
+		// 하지 않고, 같은 사용자의 예약이 겹치지 않는다. 한도를 넘었으면 AI를 부르지 않고 429로 거절하고, 서버 전체의 동시
+		// 스트림 한도 초과(503)로 스트림을 시작하지 못하면 AI를 부르지 않았으므로 예약을 되돌린다
+		ChatStreamer.Admission admission = () -> {
+			Optional<FreeChatUsageLimiter.Reservation> reservation = usageLimiter.reserve(userId);
+			return () -> reservation.ifPresent(usageLimiter::release);
+		};
+		SseEmitter emitter = chatStreamer.start(userId, FreeChatService.streamable(freeChatService, userId, turn), admission);
 		// no-cache와 X-Accel-Buffering: no는 중간 프록시(Nginx 등)가 스트림을 모아서 보내지 않게 하는 헤더다
 		return ResponseEntity.ok()
 			.contentType(MediaType.TEXT_EVENT_STREAM)

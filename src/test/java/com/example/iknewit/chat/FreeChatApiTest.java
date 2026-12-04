@@ -16,7 +16,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.iknewit.ai.AiChatService;
+import com.example.iknewit.ai.AiFeature;
 import com.example.iknewit.ai.AiFeedbackException;
+import com.example.iknewit.ai.AiUsageLog;
+import com.example.iknewit.ai.AiUsageLogRepository;
 import com.example.iknewit.ai.ChatReply;
 import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.ChatTurn;
@@ -32,9 +35,7 @@ import com.example.iknewit.user.UserRepository;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -44,9 +45,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -61,8 +62,14 @@ import org.springframework.test.web.servlet.MvcResult;
  * 자유 채팅(답변 맥락이 없는 범용 AI 채팅) API 검증. AI 응답은 가짜(AiChatService)로 대체한다.
  * 스트림이 별도 스레드·트랜잭션에서 저장하므로 @Transactional을 쓰지 않고(데이터를 커밋해 두고), 테스트가 끝나면
  * 직접 지운다. 로컬 DB와 local 프로필 필요.
+ *
+ * 일일 한도는 환경의 설정(CHAT_FREE_DAILY_LIMIT)에 영향받지 않도록 꺼 두고(chat.free.daily-limit=0), 한도 검증은
+ * 값을 고정한 FreeChatDailyLimitTest가 맡는다. 사용량 로그 저장소는 가짜로 바꿔서(저장 호출을 캡처해 검증) 같은 DB의 다른
+ * 요청이 남긴 로그를 지우거나 이 테스트의 로그가 DB에 쌓이지 않게 한다. 한도 0, 작은 연결 풀, 같은 가짜 빈 구성을
+ * FreeChatUnlimitedTest와 똑같이 두어서 스프링 컨텍스트를 공유한다(컨텍스트가 늘면 로컬 DB의 최대 연결 수를 넘을 수 있다).
  */
-@SpringBootTest(properties = "spring.datasource.hikari.connection-timeout=5000")
+@SpringBootTest(properties = {"chat.free.daily-limit=0", "spring.datasource.hikari.connection-timeout=5000",
+	"spring.datasource.hikari.maximum-pool-size=5", "spring.datasource.hikari.minimum-idle=1"})
 @AutoConfigureMockMvc
 class FreeChatApiTest {
 
@@ -80,27 +87,18 @@ class FreeChatApiTest {
 	JdbcTemplate jdbcTemplate;
 	@MockitoBean
 	AiChatService aiChatService;
+	// 자유 채팅의 사용량 로그는 answer_id가 없어서 사용자로 구분할 수 없다. 저장소를 가짜로 바꿔서 DB에는 아무것도 쓰지 않고
+	// 저장 호출만 검증한다(DB 저장 매핑은 FreeChatUsageLogPersistenceTest가 롤백되는 트랜잭션에서 따로 본다)
+	@MockitoBean
+	AiUsageLogRepository usageLogRepository;
 
 	private final List<String> userIds = new ArrayList<>();
-	// 자유 채팅의 사용량 로그는 answer_id가 없어서 사용자로 구분할 수 없다. 테스트 전에 있던 로그는 건드리지 않는다
-	private Set<String> usageIdsBefore;
-
-	@BeforeEach
-	void rememberUsageLogs() {
-		usageIdsBefore = new HashSet<>(jdbcTemplate.queryForList("select id from ai_usage_logs where answer_id is null", String.class));
-	}
 
 	@AfterEach
 	void cleanUp() {
 		for (String userId : userIds) {
 			jdbcTemplate.update("delete from free_chat_messages where user_id = ?", userId);
-			jdbcTemplate.update("delete from free_chat_daily_usage where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);
-		}
-		for (String id : jdbcTemplate.queryForList("select id from ai_usage_logs where answer_id is null", String.class)) {
-			if (!usageIdsBefore.contains(id)) {
-				jdbcTemplate.update("delete from ai_usage_logs where id = ?", id);
-			}
 		}
 		userIds.clear();
 	}
@@ -157,9 +155,16 @@ class FreeChatApiTest {
 		return captor.getValue();
 	}
 
+	// 이 테스트에서 저장하려던 사용량 로그(가짜 저장소가 받은 save 호출의 인자)
+	private List<AiUsageLog> savedUsageLogs() {
+		return Mockito.mockingDetails(usageLogRepository).getInvocations().stream()
+			.filter(invocation -> invocation.getMethod().getName().equals("save"))
+			.map(invocation -> (AiUsageLog) invocation.getArgument(0))
+			.toList();
+	}
+
 	private long usageLogsCreated() {
-		return jdbcTemplate.queryForList("select id from ai_usage_logs where answer_id is null and feature = 'CHAT'::ai_feature",
-			String.class).stream().filter(id -> !usageIdsBefore.contains(id)).count();
+		return savedUsageLogs().size();
 	}
 
 	// ---------- 요청과 SSE 파싱 ----------
@@ -429,6 +434,52 @@ class FreeChatApiTest {
 		verify(aiChatService, never()).stream(any(), any(), any());
 	}
 
+	@Test
+	void 유니코드_공백만_있는_메시지는_AI를_부르기_전에_400이다() throws Exception {
+		User user = saveUser();
+
+		// 전각 공백(U+3000), NBSP(U+00A0), 제로 폭 공백(U+200B), BOM(U+FEFF)만 있는 메시지. JSON 이스케이프로 보낸다
+		for (String body : new String[] {"{\"content\":\"\\u3000\"}", "{\"content\":\"\\u00a0\\u3000\\u00a0\"}",
+			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}"}) {
+			MvcResult result = chat(user, body);
+
+			assertThat(result.getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);
+			assertThat(result.getResponse().getContentType()).startsWith("application/json");
+			assertThat(errorCode(result)).isEqualTo("VALIDATION_ERROR");
+		}
+		verify(aiChatService, never()).stream(any(), any(), any());
+		assertThat(saved(user)).isEmpty();
+		assertThat(usageLogsCreated()).isZero();
+	}
+
+	@Test
+	void 양끝의_유니코드_공백은_지우고_메시지_안쪽은_그대로_저장하고_보낸다() throws Exception {
+		User user = saveUser();
+		aiReplies("응답");
+
+		send(user, "\u3000\u00a0자바의  HashMap은\n어떻게 동작해?\u200b\u3000");
+
+		assertThat(sentTurns().get(0).content()).isEqualTo("자바의  HashMap은\n어떻게 동작해?");
+		assertThat(saved(user).get(0).getContent()).isEqualTo("자바의  HashMap은\n어떻게 동작해?");
+	}
+
+	@Test
+	void NUL_문자가_있는_메시지는_저장할_수_없으므로_AI를_부르기_전에_400이다() throws Exception {
+		User user = saveUser();
+
+		// JSON 이스케이프(\u0000)로 보낸 NUL. PostgreSQL text는 NUL을 저장하지 못해서, 거르지 않으면 AI 응답을 다 받은 뒤 저장에서 실패한다
+		MvcResult result = chat(user, "{\"content\":\"안녕\\u0000하세요\"}");
+
+		assertThat(result.getResponse().getStatus()).isEqualTo(400);
+		assertThat(result.getResponse().getContentType()).startsWith("application/json");
+		assertThat(errorCode(result)).isEqualTo("VALIDATION_ERROR");
+		assertThat(JsonPath.<String>read(result.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.error.message"))
+			.contains("사용할 수 없는 문자");
+		verify(aiChatService, never()).stream(any(), any(), any());
+		assertThat(saved(user)).isEmpty();
+		assertThat(usageLogsCreated()).isZero();
+	}
+
 	// ---------- 사용량 로깅 ----------
 
 	@Test
@@ -438,12 +489,14 @@ class FreeChatApiTest {
 
 		send(user, "안녕하세요");
 
-		assertThat(usageLogsCreated()).isEqualTo(1);
-		var usage = jdbcTemplate.queryForList("select prompt_tokens, completion_tokens, estimated_cost_usd from ai_usage_logs "
-			+ "where answer_id is null and feature = 'CHAT'::ai_feature order by id desc limit 1").get(0);
-		assertThat(usage).containsEntry("prompt_tokens", 800).containsEntry("completion_tokens", 120);
+		assertThat(savedUsageLogs()).hasSize(1);
+		AiUsageLog usage = savedUsageLogs().get(0);
+		assertThat(usage.getAnswerId()).isNull();
+		assertThat(usage.getFeature()).isEqualTo(AiFeature.CHAT);
+		assertThat(usage.getPromptTokens()).isEqualTo(800);
+		assertThat(usage.getCompletionTokens()).isEqualTo(120);
 		// 설정 단가(입력 0.10, 출력 0.50 / 1M 토큰): (800 × 0.10 + 120 × 0.50) / 1M = 0.00014
-		assertThat((java.math.BigDecimal) usage.get("estimated_cost_usd")).isEqualByComparingTo("0.000140");
+		assertThat(usage.getEstimatedCostUsd()).isEqualByComparingTo("0.000140");
 	}
 
 	// ---------- AI 실패 ----------

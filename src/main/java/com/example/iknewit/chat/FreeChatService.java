@@ -9,6 +9,7 @@ import com.example.iknewit.ai.ChatReply;
 import com.example.iknewit.ai.ChatStreamAbortedException;
 import com.example.iknewit.ai.ChatTurn;
 import com.example.iknewit.ai.TokenUsage;
+import com.example.iknewit.answer.ChatContent;
 import com.example.iknewit.answer.ChatRole;
 import com.example.iknewit.answer.StreamableChat;
 import com.example.iknewit.answer.dto.ChatHistoryResponse;
@@ -29,7 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 사용자당 대화가 하나로 이어지고 저장은 전부 하지만, AI에는 최근 메시지 일부만 보내 비용이 계속 커지지 않게 한다.
  * AI 호출은 여기서 하지 않는다(DB 트랜잭션·커넥션을 붙잡지 않도록 {@link com.example.iknewit.answer.ChatStreamer}가
  * 트랜잭션 밖에서 호출한다). 대화는 항상 사용자가 먼저 시작한다(AI가 먼저 말하지 않는다).
- * 사용 한도는 아직 없다. 배포 전에 일일 한도를 정해서 추가해야 한다(AI 비용 통제).
+ * 일일 사용 한도는 {@link FreeChatUsageLimiter}가 AI를 부르기 전에 센다(이 서비스는 대화 저장만 맡는다).
  */
 @Service
 public class FreeChatService {
@@ -74,15 +75,20 @@ public class FreeChatService {
 	}
 
 	/**
-	 * 검증 순서: 길이(400) → 빈 메시지(400). 모든 호출에 content가 필요하다(1~500자).
+	 * 검증 순서: 길이(400) → 사용할 수 없는 문자(400) → 빈 메시지(400). 모든 호출에 content가 필요하다(1~500자).
+	 * 양끝의 유니코드 공백까지 지우고, 지운 뒤 비어 있으면 AI 호출과 일일 횟수 차감 전에 거절한다. NUL(U+0000)이 있으면
+	 * 저장할 수 없어서(PostgreSQL text) 스트리밍을 시작하기 전에 거절한다.
 	 * AI에는 최근 {@value #AI_CONTEXT_MESSAGES}개 메시지와 이번 메시지만 보낸다. 대화는 USER 턴으로 시작해야 해서,
 	 * 잘라낸 첫 턴이 AI 응답이면 그 턴은 뺀다.
 	 */
 	@Transactional(readOnly = true)
 	public PreparedFreeTurn prepare(String userId, String rawContent) {
-		String content = rawContent == null ? "" : rawContent.trim();
+		String content = ChatContent.normalize(rawContent);
 		if (content.length() > MAX_CONTENT_LENGTH) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "메시지는 " + MAX_CONTENT_LENGTH + "자 이하로 입력해주세요.");
+		}
+		if (ChatContent.containsNul(content)) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, ChatContent.INVALID_CHARACTER_MESSAGE);
 		}
 		requireActiveUser(userId);
 		if (content.isEmpty()) {

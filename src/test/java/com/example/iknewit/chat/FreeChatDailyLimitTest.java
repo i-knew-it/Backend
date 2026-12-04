@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.example.iknewit.ai.AiChatService;
 import com.example.iknewit.ai.AiFeedbackException;
+import com.example.iknewit.ai.AiUsageLogRepository;
 import com.example.iknewit.ai.ChatReply;
 import com.example.iknewit.ai.TokenUsage;
 import com.example.iknewit.auth.jwt.JwtProvider;
@@ -46,12 +47,14 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /**
  * 자유 채팅의 일일 사용 한도를 검증한다(한도를 3으로 낮춘 설정). 한도는 AI를 부르기 전에 횟수를 예약해서 세므로
- * 실패한 호출도 포함되고, AI를 부르기 전에 거절된 요청은 되돌려진다. AI는 가짜(AiChatService)로 대체한다.
+ * 실패한 호출도 포함되고, 예약은 스트림 슬롯을 얻은 직후에 일어나서 진행 중인 스트림 때문에 거절될 요청은 예약하지 않는다.
+ * AI는 가짜(AiChatService)로 대체한다.
  * 스트림이 별도 스레드·트랜잭션에서 저장하므로 @Transactional을 쓰지 않고, 테스트가 끝나면 데이터를 직접 지운다.
  * 로컬 DB와 local 프로필 필요.
  */
@@ -66,7 +69,8 @@ class FreeChatDailyLimitTest {
 	MockMvc mockMvc;
 	@Autowired
 	UserRepository userRepository;
-	@Autowired
+	// 실제 동작은 그대로 두고 호출만 지켜본다(진행 중인 스트림 때문에 거절될 요청은 예약을 시도하지 않는지 확인하는 데 쓴다)
+	@MockitoSpyBean
 	FreeChatUsageLimiter usageLimiter;
 	@Autowired
 	JwtProvider jwtProvider;
@@ -74,6 +78,9 @@ class FreeChatDailyLimitTest {
 	JdbcTemplate jdbcTemplate;
 	@MockitoBean
 	AiChatService aiChatService;
+	// 가짜 AI의 토큰 사용량 로그가 DB에 쌓이지 않도록 저장소를 가짜로 바꾼다(사용량 기록 자체는 FreeChatApiTest가 검증한다)
+	@MockitoBean
+	AiUsageLogRepository usageLogRepository;
 
 	private final List<String> userIds = new ArrayList<>();
 
@@ -84,7 +91,6 @@ class FreeChatDailyLimitTest {
 			jdbcTemplate.update("delete from free_chat_daily_usage where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);
 		}
-		// 자유 채팅의 사용량 로그는 사용자로 구분할 수 없다. 이 클래스가 만든 로그는 비용 확인 대상이 아니므로 지우지 않는다
 		userIds.clear();
 	}
 
@@ -206,9 +212,11 @@ class FreeChatDailyLimitTest {
 		User user = saveUser();
 		aiReplies("응답");
 
+		// 본문 없음, 빈 값, 공백뿐, 유니코드 공백뿐(전각 공백·NBSP·제로 폭 공백), NUL 포함, 501자는 모두 AI를 부르기 전에 걸러진다
 		for (String body : new String[] {null, "{}", "{\"content\":\"\"}", "{\"content\":\"   \"}",
+			"{\"content\":\"\\u3000\\u00a0\\u200b\"}", "{\"content\":\"안녕\\u0000하세요\"}",
 			"{\"content\":\"" + "가".repeat(501) + "\"}"}) {
-			assertThat(chat(user, body).getResponse().getStatus()).isEqualTo(400);
+			assertThat(chat(user, body).getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);
 		}
 
 		assertThat(countOf(user, today("Asia/Seoul"))).isZero();
@@ -220,7 +228,7 @@ class FreeChatDailyLimitTest {
 	}
 
 	@Test
-	void 진행_중인_스트림이_있어서_거절된_요청은_AI를_부르지_않았으므로_횟수를_되돌린다() throws Exception {
+	void 진행_중인_스트림이_있어서_거절될_요청은_횟수를_예약하지_않는다() throws Exception {
 		User user = saveUser();
 		CountDownLatch firstCalling = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
@@ -243,7 +251,9 @@ class FreeChatDailyLimitTest {
 			MvcResult rejected = send(user, "두 번째 질문");
 			assertThat(rejected.getResponse().getStatus()).isEqualTo(429);
 			assertThat(errorCode(rejected)).isEqualTo("TOO_MANY_REQUESTS");
-			// 거절된 요청의 예약은 되돌려져서 첫 요청의 1회만 남는다
+			// 스트림 슬롯을 먼저 얻고 나서 예약하므로, 슬롯을 못 얻은 두 번째 요청은 예약을 시도하지도 않는다(예약했다 되돌리는
+			// 사이에 같은 사용자의 다른 요청이 잘못 한도 초과로 거절되는 일이 없다). 첫 요청의 1회만 남는다
+			verify(usageLimiter, times(1)).reserve(user.getId());
 			assertThat(countOf(user, today("Asia/Seoul"))).isEqualTo(1);
 
 			release.countDown();
