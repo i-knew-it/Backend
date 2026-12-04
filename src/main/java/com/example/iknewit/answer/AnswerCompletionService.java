@@ -11,6 +11,7 @@ import com.example.iknewit.user.UserRepository;
 import com.example.iknewit.user.UserStreak;
 import com.example.iknewit.user.UserStreakRepository;
 import com.example.iknewit.user.dto.StreakResponse;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import org.springframework.context.ApplicationEventPublisher;
@@ -61,16 +62,50 @@ public class AnswerCompletionService {
 			if (answer.getFeedbackStatus() != FeedbackStatus.COMPLETED) {
 				throw new ApiException(ErrorCode.FEEDBACK_NOT_READY);
 			}
-			// 조건부 UPDATE로 "내가 완료 처리했는지"를 가려서 스트릭이 두 번 반영되지 않게 한다.
-			// 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다
-			int changed = answerRepository.transitionLearningStatus(answerId, answer.getStatus(), AnswerStatus.COMPLETED);
-			if (changed == 1) {
-				findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
-				requestNote(userId, answerId);
-			}
+			markCompleted(userId, answer);
 		}
 		UserStreak streak = findOrCreateStreak(userId);
 		return new CompleteResponse(answerId, AnswerStatus.COMPLETED, StreakResponse.of(streak, today));
+	}
+
+	/**
+	 * 이탈 자동 완료. 사용자가 완료 버튼을 누르지 않고 떠난 답변만 완료하고, 완료했으면 true, 건너뛰었으면 false를 돌려준다.
+	 * 스케줄러는 조회 시점의 스냅샷으로 대상을 고르는데, 사용자 행 잠금을 얻기까지 사이에 답변을 수정했을 수 있다
+	 * (수정하면 피드백 확인 시각이 비워지고 피드백이 다시 PENDING이 된다). 그래서 잠금을 얻은 뒤 답변을 다시 읽어
+	 * 피드백 확인 시각이 있고 cutoff보다 이전일 때만 완료한다. 이 확인은 자동 완료에만 적용하고,
+	 * 사용자가 직접 누르는 완료({@link #complete})는 그대로다. 완료하면 스트릭 반영과 노트 요청은 명시적 완료와 같다.
+	 * 대상이 사라졌거나(탈퇴·삭제) 이미 완료됐으면 에러 없이 건너뛴다.
+	 */
+	@Transactional
+	public boolean autoComplete(String userId, String answerId, Instant cutoff) {
+		if (userRepository.findByIdForUpdate(userId).isEmpty()) {
+			return false;
+		}
+		Answer answer = answerRepository.findByIdAndDeletedAtIsNull(answerId)
+			.filter(found -> found.getUserId().equals(userId))
+			.orElse(null);
+		if (answer == null || answer.getStatus() == AnswerStatus.COMPLETED
+			|| answer.getFeedbackStatus() != FeedbackStatus.COMPLETED) {
+			return false;
+		}
+		Instant viewedAt = answer.getFeedbackViewedAt();
+		if (viewedAt == null || !viewedAt.isBefore(cutoff)) {
+			return false;
+		}
+		return markCompleted(userId, answer);
+	}
+
+	/**
+	 * 조건부 UPDATE로 "내가 완료 처리했는지"를 가려서 스트릭이 두 번 반영되지 않게 하고, 처음 완료 처리한 쪽만
+	 * 스트릭을 반영하고 노트를 요청한다. 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다.
+	 */
+	private boolean markCompleted(String userId, Answer answer) {
+		int changed = answerRepository.transitionLearningStatus(answer.getId(), answer.getStatus(), AnswerStatus.COMPLETED);
+		if (changed == 1) {
+			findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
+			requestNote(userId, answer.getId());
+		}
+		return changed == 1;
 	}
 
 	/**
@@ -81,7 +116,8 @@ public class AnswerCompletionService {
 	 */
 	private void requestNote(String userId, String answerId) {
 		if (!noteRepository.existsByAnswerId(answerId)) {
-			noteRepository.save(LearningNote.builder().answerId(answerId).userId(userId).build());
+			// 완료 트랜잭션 안에서 바로 반영해서, 노트 행 문제(제약 위반 등)가 커밋 시점이 아니라 이 자리에서 드러나게 한다
+			noteRepository.saveAndFlush(LearningNote.builder().answerId(answerId).userId(userId).build());
 		}
 		eventPublisher.publishEvent(new NoteRequested(answerId));
 	}

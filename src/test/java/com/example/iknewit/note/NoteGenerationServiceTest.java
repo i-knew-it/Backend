@@ -123,9 +123,22 @@ class NoteGenerationServiceTest {
 			.judgment(judgment).targetText(target).reason(reason).build());
 	}
 
+	// 학습 완료 전에 나눈 대화(노트 행 생성 시각보다 1시간 앞)를 저장한다. 노트는 이 대화만 입력으로 쓴다
 	private void chat(Answer answer, ChatRole role, String content) {
-		chatMessageRepository.saveAndFlush(ChatMessage.builder()
+		saveChat(answer, role, content, "- interval '1 hour'");
+	}
+
+	// 학습 완료 뒤에 나눈 대화(노트 행 생성 시각보다 1시간 뒤)를 저장한다. 노트 입력에서 빠져야 한다
+	private void chatAfterCompletion(Answer answer, ChatRole role, String content) {
+		saveChat(answer, role, content, "+ interval '1 hour'");
+	}
+
+	private void saveChat(Answer answer, ChatRole role, String content, String shift) {
+		ChatMessage saved = chatMessageRepository.saveAndFlush(ChatMessage.builder()
 			.answer(answerRepository.getReferenceById(answer.getId())).role(role).content(content).build());
+		// 저장 시각은 감사 기능이 정하므로, 노트 행 생성 시각(= 학습 완료 시각)을 기준으로 직접 맞춘다
+		jdbcTemplate.update("update chat_messages set created_at = (select created_at from learning_notes where answer_id = ?) "
+			+ shift + " where id = ?", answer.getId(), saved.getId());
 	}
 
 	private String statusOf(Answer answer) {
@@ -209,6 +222,64 @@ class NoteGenerationServiceTest {
 			.contains("분야: " + tag + " | 수준: BEGINNER");
 		assertThat(user.getValue()).doesNotContain(f.user().getEmail()).doesNotContain(f.user().getNickname());
 		assertThat(system.getValue()).doesNotContain(f.user().getEmail()).doesNotContain(f.user().getNickname());
+	}
+
+	@Test
+	void 학습_완료_뒤에_나눈_대화는_노트_입력에_넣지_않는다() {
+		Fixture f = fixture();
+		chat(f.answer(), ChatRole.USER, "완료 전 질문");
+		chat(f.answer(), ChatRole.ASSISTANT, "완료 전 답");
+		chatAfterCompletion(f.answer(), ChatRole.USER, "완료 뒤 질문");
+		chatAfterCompletion(f.answer(), ChatRole.ASSISTANT, "완료 뒤 답");
+		when(aiNoteService.generate(anyString(), anyString())).thenReturn(new NoteResult(NOTE_CONTENT, null));
+
+		service.generateNote(f.answer().getId());
+
+		ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+		verify(aiNoteService).generate(anyString(), user.capture());
+		assertThat(user.getValue()).contains("완료 전 질문", "완료 전 답")
+			.doesNotContain("완료 뒤 질문").doesNotContain("완료 뒤 답");
+		// 대화는 지워지지 않고 그대로 남아 있다(노트 입력에서만 빠진다)
+		assertThat(chatMessageRepository.findByAnswerIdOrderByIdAsc(f.answer().getId())).hasSize(4);
+	}
+
+	@Test
+	void 완료_뒤의_대화만_있으면_채팅_대화_블록과_채팅_섹션을_뺀다() {
+		Fixture f = fixture();
+		chatAfterCompletion(f.answer(), ChatRole.USER, "완료 뒤 질문");
+		chatAfterCompletion(f.answer(), ChatRole.ASSISTANT, "완료 뒤 답");
+		when(aiNoteService.generate(anyString(), anyString())).thenReturn(new NoteResult(NOTE_CONTENT, null));
+
+		service.generateNote(f.answer().getId());
+
+		ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+		verify(aiNoteService).generate(anyString(), user.capture());
+		assertThat(user.getValue()).doesNotContain("[채팅 대화]").doesNotContain("채팅에서 정리한 내용").doesNotContain("완료 뒤");
+	}
+
+	@Test
+	void 재생성해도_처음_생성과_같은_입력을_쓰고_완료_뒤의_대화는_섞이지_않는다() {
+		Fixture f = fixture();
+		chat(f.answer(), ChatRole.USER, "완료 전 질문");
+		chat(f.answer(), ChatRole.ASSISTANT, "완료 전 답");
+		when(aiNoteService.generate(anyString(), anyString()))
+			.thenThrow(new AiFeedbackException("AI 호출에 실패했습니다.", new IllegalStateException(), null))
+			.thenReturn(new NoteResult(NOTE_CONTENT, null));
+		service.generateNote(f.answer().getId());
+		assertThat(statusOf(f.answer())).isEqualTo("FAILED");
+
+		// 처음 생성이 실패한 뒤 사용자가 완료 뒤에 채팅을 더 하고 재생성한다
+		chatAfterCompletion(f.answer(), ChatRole.USER, "완료 뒤 질문");
+		chatAfterCompletion(f.answer(), ChatRole.ASSISTANT, "완료 뒤 답");
+		assertThat(noteRepository.claimRegenerate(f.answer().getId(), f.user().getId(), NoteStatus.FAILED,
+			NoteStatus.PENDING, java.time.Instant.now())).isEqualTo(1);
+		service.generateNote(f.answer().getId());
+
+		ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+		verify(aiNoteService, org.mockito.Mockito.times(2)).generate(anyString(), user.capture());
+		assertThat(user.getAllValues().get(1)).isEqualTo(user.getAllValues().get(0));
+		assertThat(user.getAllValues().get(1)).contains("완료 전 질문").doesNotContain("완료 뒤");
+		assertThat(statusOf(f.answer())).isEqualTo("COMPLETED");
 	}
 
 	@Test

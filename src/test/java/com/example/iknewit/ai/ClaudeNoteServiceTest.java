@@ -104,6 +104,15 @@ class ClaudeNoteServiceTest {
 	}
 
 	@Test
+	void 종료_사유가_빈_문자열이거나_공백이어도_정보_없음으로_보고_받아들인다() {
+		when(chatModel.call(any(Prompt.class))).thenReturn(response(NOTE, "", 900, 600));
+		assertThat(generate().content()).isEqualTo(NOTE);
+
+		when(chatModel.call(any(Prompt.class))).thenReturn(response(NOTE, "  ", 900, 600));
+		assertThat(generate().content()).isEqualTo(NOTE);
+	}
+
+	@Test
 	void 호출이_실패하면_토큰_정보_없이_예외다() {
 		when(chatModel.call(any(Prompt.class))).thenThrow(new IllegalStateException("연결 실패"));
 

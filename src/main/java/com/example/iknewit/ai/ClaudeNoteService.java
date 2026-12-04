@@ -52,10 +52,11 @@ public class ClaudeNoteService implements AiNoteService {
 		if (generation == null) {
 			throw new AiFeedbackException("AI 응답이 비어 있습니다.", null, usage);
 		}
-		// 종료 사유가 있는데 정상이 아니면(토큰 한도로 잘림 등) 잘린 노트를 저장하지 않는다. 한 번에 받는 호출이라 응답이
-		// 통째로 온 것이고, 종료 사유 정보가 아예 없는 경우까지 실패로 보면 정상 응답을 버릴 수 있어서 그때는 받아들인다
+		// 종료 사유가 명시돼 있는데 정상이 아니면(토큰 한도로 잘림 등) 잘린 노트를 저장하지 않는다. 한 번에 받는 호출이라 응답이
+		// 통째로 온 것이고, 종료 사유 정보가 아예 없는 경우(null, 빈 문자열)까지 실패로 보면 정상 응답을 버릴 수 있어서
+		// 그때는 받아들인다
 		String finishReason = generation.getMetadata() != null ? generation.getMetadata().getFinishReason() : null;
-		if (finishReason != null && !NORMAL_FINISH_REASONS.contains(finishReason)) {
+		if (finishReason != null && !finishReason.isBlank() && !NORMAL_FINISH_REASONS.contains(finishReason)) {
 			throw new AiFeedbackException("AI 응답이 정상적으로 끝나지 않았습니다. 종료 사유: " + finishReason, null, usage);
 		}
 		return new NoteResult(generation.getOutput().getText().trim(), usage);

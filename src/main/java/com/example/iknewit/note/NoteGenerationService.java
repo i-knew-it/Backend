@@ -130,8 +130,11 @@ public class NoteGenerationService {
 				}
 			}
 		}
+		// 노트는 학습 완료 시점의 대화로 만든다. 노트 행이 완료 트랜잭션에서 만들어지므로 그 생성 시각까지의 메시지만 읽는다.
+		// 완료 뒤에도 채팅은 계속할 수 있어서, 거르지 않으면 재생성할 때 완료 뒤의 대화가 섞여 처음 생성과 입력이 달라진다
 		List<ChatTurn> chat = new ArrayList<>();
-		for (ChatMessage message : chatMessageRepository.findByAnswerIdOrderByIdAsc(answerId)) {
+		for (ChatMessage message : chatMessageRepository.findByAnswerIdAndCreatedAtLessThanEqualOrderByIdAsc(
+			answerId, note.get().getCreatedAt())) {
 			chat.add(message.getRole() == ChatRole.USER
 				? ChatTurn.user(message.getContent()) : ChatTurn.assistant(message.getContent()));
 		}

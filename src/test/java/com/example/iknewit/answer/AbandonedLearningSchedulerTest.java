@@ -41,6 +41,8 @@ class AbandonedLearningSchedulerTest {
 	@Autowired
 	AbandonedLearningScheduler scheduler;
 	@Autowired
+	AnswerCompletionService completionService;
+	@Autowired
 	UserRepository userRepository;
 	@Autowired
 	UserStreakRepository streakRepository;
@@ -197,6 +199,90 @@ class AbandonedLearningSchedulerTest {
 		assertThat(learningStatus(ofWithdrawn)).isEqualTo("SUBMITTED");
 		assertThat(noteRows(deleted)).isZero();
 		assertThat(noteRows(ofWithdrawn)).isZero();
+	}
+
+	// ---------- 자동 완료 진입점: 잠금을 얻은 뒤 이탈 조건을 다시 확인한다 ----------
+
+	@Test
+	void 자동_완료는_잠금_뒤_확인_시각이_cutoff보다_이전일_때만_완료한다() {
+		User user = saveUser();
+		Instant cutoff = now.minus(Duration.ofMinutes(30));
+		Answer unseen = saveAnswer(user, null);
+		Answer recent = saveAnswer(user, Duration.ofMinutes(10));
+		Answer exactly = saveAnswer(user, Duration.ofMinutes(30));
+		Answer abandoned = saveAnswer(user, Duration.ofMinutes(31));
+
+		assertThat(completionService.autoComplete(user.getId(), unseen.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(user.getId(), recent.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(user.getId(), exactly.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(user.getId(), abandoned.getId(), cutoff)).isTrue();
+
+		assertThat(learningStatus(unseen)).isEqualTo("SUBMITTED");
+		assertThat(learningStatus(recent)).isEqualTo("SUBMITTED");
+		assertThat(learningStatus(exactly)).isEqualTo("SUBMITTED");
+		assertThat(learningStatus(abandoned)).isEqualTo("COMPLETED");
+		assertThat(noteRows(unseen) + noteRows(recent) + noteRows(exactly)).isZero();
+		assertThat(noteRows(abandoned)).isEqualTo(1);
+	}
+
+	@Test
+	void 대상을_고른_뒤_답변이_수정되어_확인_시각이_비워졌다면_자동_완료하지_않는다() {
+		User user = saveUser();
+		Instant cutoff = now.minus(Duration.ofMinutes(30));
+		Answer answer = saveAnswer(user, Duration.ofHours(2), LocalDate.now(ZoneId.of("Asia/Seoul")));
+		// 스케줄러가 이 답변을 대상으로 골랐다(확인한 지 2시간)
+		assertThat(answerRepository.findAbandoned(FeedbackStatus.COMPLETED, AnswerStatus.COMPLETED, cutoff,
+			org.springframework.data.domain.PageRequest.of(0, 100))).extracting(AnswerRepository.AbandonedAnswer::getId)
+			.contains(answer.getId());
+
+		// 완료하기 전에 사용자가 답변을 수정했고(확인 시각이 비워지고 피드백이 다시 PENDING), 새 피드백이 곧바로 끝났다
+		jdbcTemplate.update("update answers set feedback_viewed_at = null where id = ?", answer.getId());
+		entityManager.clear();
+
+		// 피드백이 COMPLETED여도 이탈하지 않은 답변이라 완료하지 않는다
+		assertThat(completionService.autoComplete(user.getId(), answer.getId(), cutoff)).isFalse();
+		assertThat(learningStatus(answer)).isEqualTo("SUBMITTED");
+		assertThat(noteRows(answer)).isZero();
+		assertThat(events.stream(NoteRequested.class).count()).isZero();
+	}
+
+	@Test
+	void 자동_완료는_이미_완료했거나_사라진_대상을_에러_없이_건너뛴다() {
+		User user = saveUser();
+		Instant cutoff = now.minus(Duration.ofMinutes(30));
+		Answer done = saveAnswer(user, Duration.ofHours(2));
+		jdbcTemplate.update("update answers set status = 'COMPLETED'::answer_status where id = ?", done.getId());
+		Answer deleted = saveAnswer(user, Duration.ofHours(2));
+		jdbcTemplate.update("update answers set deleted_at = now() where id = ?", deleted.getId());
+		Answer feedbackFailed = saveAnswer(user, Duration.ofHours(2));
+		jdbcTemplate.update("update answers set feedback_status = 'FAILED'::feedback_status where id = ?", feedbackFailed.getId());
+		User withdrawn = saveUser();
+		Answer ofWithdrawn = saveAnswer(withdrawn, Duration.ofHours(2));
+		jdbcTemplate.update("update users set deleted_at = now() where id = ?", withdrawn.getId());
+		entityManager.clear();
+
+		assertThat(completionService.autoComplete(user.getId(), done.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(user.getId(), deleted.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(user.getId(), feedbackFailed.getId(), cutoff)).isFalse();
+		assertThat(completionService.autoComplete(withdrawn.getId(), ofWithdrawn.getId(), cutoff)).isFalse();
+		// 남의 답변도 건너뛴다
+		assertThat(completionService.autoComplete(user.getId(), ofWithdrawn.getId(), cutoff)).isFalse();
+	}
+
+	@Test
+	void 사용자가_직접_누르는_완료는_확인_시각과_상관없이_그대로_동작한다() {
+		User user = saveUser();
+		// 피드백을 확인한 적 없는 답변(확인 시각 null)도, 방금 확인한 답변도 직접 완료할 수 있다
+		Answer unseen = saveAnswer(user, null);
+		Answer justViewed = saveAnswer(user, Duration.ofSeconds(5));
+
+		completionService.complete(user.getId(), unseen.getId());
+		completionService.complete(user.getId(), justViewed.getId());
+
+		assertThat(learningStatus(unseen)).isEqualTo("COMPLETED");
+		assertThat(learningStatus(justViewed)).isEqualTo("COMPLETED");
+		assertThat(noteRows(unseen)).isEqualTo(1);
+		assertThat(noteRows(justViewed)).isEqualTo(1);
 	}
 
 	@Test
