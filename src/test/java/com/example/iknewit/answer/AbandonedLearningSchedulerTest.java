@@ -22,6 +22,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -61,6 +62,15 @@ class AbandonedLearningSchedulerTest {
 	private int dayOffset = 0;
 	// 시각 비교가 경계에서 흔들리지 않도록 DB(timestamptz) 정밀도인 마이크로초로 맞춘다
 	private final Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+	// 스케줄러는 DB 전체에서 이탈한 답변을 오래된 순으로 최대 100건 처리한다. 로컬 DB에 커밋된 다른 답변이 쌓여 있으면
+	// 이 테스트가 만든 답변이 조회에서 밀릴 수 있어서, 같은 테스트 트랜잭션 안에서 다른 답변의 피드백 확인 시각을 비워
+	// 이후에는 이 테스트가 만든 답변만 이탈 후보가 되게 한다(테스트가 끝나면 롤백되어 실제 데이터는 그대로다)
+	@BeforeEach
+	void isolateFromOtherAnswers() {
+		jdbcTemplate.update("update answers set feedback_viewed_at = null where feedback_viewed_at is not null");
+		entityManager.clear();
+	}
 
 	private User saveUser() {
 		User user = userRepository.saveAndFlush(User.builder()
