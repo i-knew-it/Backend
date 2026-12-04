@@ -70,6 +70,8 @@ tasks.named('test') {
 	// 같은 로컬 DB를 건드리므로, 테스트가 일부러 만든 과거 시각의 데이터를 중간에 바꿔 테스트가 흔들릴 수 있다.
 	// 복구 로직은 테스트가 recover()를 직접 호출해서 검증한다
 	systemProperty 'ai.feedback.stale-check-interval', 'PT24H'
+	// 이탈 자동 완료 주기 작업도 같은 이유로 테스트 중에는 돌지 않게 한다. 테스트가 auto-complete 로직을 직접 호출해서 검증한다
+	systemProperty 'learning.auto-complete.check-interval', 'PT24H'
 }
 
 // 배포용 JAR에 로컬 전용 설정(비밀번호, API 키 등)이 포함되지 않도록 제외

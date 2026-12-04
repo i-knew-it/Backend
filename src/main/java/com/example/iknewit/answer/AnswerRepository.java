@@ -3,7 +3,9 @@ package com.example.iknewit.answer;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -105,6 +107,27 @@ public interface AnswerRepository extends JpaRepository<Answer, String> {
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("update Answer a set a.feedbackViewedAt = :now where a.id = :id and a.feedbackViewedAt is null")
 	int markFeedbackViewed(@Param("id") String id, @Param("now") Instant now);
+
+	/** 이탈 자동 완료 대상 한 건: 답변 id와 주인(완료 처리에 사용자 행 잠금이 필요하다). */
+	interface AbandonedAnswer {
+
+		String getId();
+
+		String getUserId();
+	}
+
+	/**
+	 * 피드백을 처음 확인한 시각(feedback_viewed_at)이 cutoff보다 오래됐는데 학습을 완료하지 않은 답변을 오래된 순서로 찾는다.
+	 * 피드백을 한 번도 보지 않은 답변(확인 시각 없음)과 삭제된 답변, 탈퇴한 사용자의 답변은 제외한다
+	 * (탈퇴한 사용자는 완료 처리가 계속 거절되어 매번 다시 잡히기 때문이다).
+	 */
+	@Query("select a.id as id, a.userId as userId from Answer a "
+		+ "where a.deletedAt is null and a.feedbackStatus = :feedbackStatus and a.status <> :completed "
+		+ "and a.feedbackViewedAt is not null and a.feedbackViewedAt < :cutoff "
+		+ "and exists (select 1 from User u where u.id = a.userId and u.deletedAt is null) "
+		+ "order by a.feedbackViewedAt asc")
+	List<AbandonedAnswer> findAbandoned(@Param("feedbackStatus") FeedbackStatus feedbackStatus,
+		@Param("completed") AnswerStatus completed, @Param("cutoff") Instant cutoff, Pageable pageable);
 
 	/**
 	 * 학습 상태(status)를 from일 때만 to로 바꾼다. 바뀐 행 수(1 또는 0)로 "내가 바꿨는지"를 알 수 있어서,

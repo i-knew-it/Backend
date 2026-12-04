@@ -3,18 +3,23 @@ package com.example.iknewit.answer;
 import com.example.iknewit.answer.dto.CompleteResponse;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.note.LearningNote;
+import com.example.iknewit.note.LearningNoteRepository;
+import com.example.iknewit.note.NoteRequested;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
 import com.example.iknewit.user.UserStreak;
 import com.example.iknewit.user.UserStreakRepository;
 import com.example.iknewit.user.dto.StreakResponse;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 학습 완료. 답변의 학습 상태(status)를 COMPLETED로 바꾸고 스트릭에 학습한 날을 반영한다.
+ * 학습 완료. 답변의 학습 상태(status)를 COMPLETED로 바꾸고 스트릭에 학습한 날을 반영하며, 학습 노트 생성을 요청한다.
  */
 @Service
 public class AnswerCompletionService {
@@ -22,12 +27,17 @@ public class AnswerCompletionService {
 	private final UserRepository userRepository;
 	private final AnswerRepository answerRepository;
 	private final UserStreakRepository userStreakRepository;
+	private final LearningNoteRepository noteRepository;
+	private final ApplicationEventPublisher eventPublisher;
 
 	public AnswerCompletionService(UserRepository userRepository, AnswerRepository answerRepository,
-		UserStreakRepository userStreakRepository) {
+		UserStreakRepository userStreakRepository, LearningNoteRepository noteRepository,
+		ApplicationEventPublisher eventPublisher) {
 		this.userRepository = userRepository;
 		this.answerRepository = answerRepository;
 		this.userStreakRepository = userStreakRepository;
+		this.noteRepository = noteRepository;
+		this.eventPublisher = eventPublisher;
 	}
 
 	/**
@@ -52,15 +62,64 @@ public class AnswerCompletionService {
 			if (answer.getFeedbackStatus() != FeedbackStatus.COMPLETED) {
 				throw new ApiException(ErrorCode.FEEDBACK_NOT_READY);
 			}
-			// 조건부 UPDATE로 "내가 완료 처리했는지"를 가려서 스트릭이 두 번 반영되지 않게 한다.
-			// 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다
-			int changed = answerRepository.transitionLearningStatus(answerId, answer.getStatus(), AnswerStatus.COMPLETED);
-			if (changed == 1) {
-				findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
-			}
+			markCompleted(userId, answer);
 		}
 		UserStreak streak = findOrCreateStreak(userId);
 		return new CompleteResponse(answerId, AnswerStatus.COMPLETED, StreakResponse.of(streak, today));
+	}
+
+	/**
+	 * 이탈 자동 완료. 사용자가 완료 버튼을 누르지 않고 떠난 답변만 완료하고, 완료했으면 true, 건너뛰었으면 false를 돌려준다.
+	 * 스케줄러는 조회 시점의 스냅샷으로 대상을 고르는데, 사용자 행 잠금을 얻기까지 사이에 답변을 수정했을 수 있다
+	 * (수정하면 피드백 확인 시각이 비워지고 피드백이 다시 PENDING이 된다). 그래서 잠금을 얻은 뒤 답변을 다시 읽어
+	 * 피드백 확인 시각이 있고 cutoff보다 이전일 때만 완료한다. 이 확인은 자동 완료에만 적용하고,
+	 * 사용자가 직접 누르는 완료({@link #complete})는 그대로다. 완료하면 스트릭 반영과 노트 요청은 명시적 완료와 같다.
+	 * 대상이 사라졌거나(탈퇴·삭제) 이미 완료됐으면 에러 없이 건너뛴다.
+	 */
+	@Transactional
+	public boolean autoComplete(String userId, String answerId, Instant cutoff) {
+		if (userRepository.findByIdForUpdate(userId).isEmpty()) {
+			return false;
+		}
+		Answer answer = answerRepository.findByIdAndDeletedAtIsNull(answerId)
+			.filter(found -> found.getUserId().equals(userId))
+			.orElse(null);
+		if (answer == null || answer.getStatus() == AnswerStatus.COMPLETED
+			|| answer.getFeedbackStatus() != FeedbackStatus.COMPLETED) {
+			return false;
+		}
+		Instant viewedAt = answer.getFeedbackViewedAt();
+		if (viewedAt == null || !viewedAt.isBefore(cutoff)) {
+			return false;
+		}
+		return markCompleted(userId, answer);
+	}
+
+	/**
+	 * 조건부 UPDATE로 "내가 완료 처리했는지"를 가려서 스트릭이 두 번 반영되지 않게 하고, 처음 완료 처리한 쪽만
+	 * 스트릭을 반영하고 노트를 요청한다. 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다.
+	 */
+	private boolean markCompleted(String userId, Answer answer) {
+		int changed = answerRepository.transitionLearningStatus(answer.getId(), answer.getStatus(), AnswerStatus.COMPLETED);
+		if (changed == 1) {
+			findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
+			requestNote(userId, answer.getId());
+		}
+		return changed == 1;
+	}
+
+	/**
+	 * 학습 노트 생성을 요청한다: 노트 행을 PENDING으로 만들고(완료 직후 조회가 PENDING을 줄 수 있게, 같은 트랜잭션)
+	 * 생성 신호를 발행한다. 신호는 이 트랜잭션이 커밋된 뒤에만 별도 스레드로 전달되므로, 노트 생성이 실패하거나 느려도
+	 * 이미 커밋된 학습 완료와 스트릭에는 영향이 없다. 명시적 완료와 이탈 자동 완료가 모두 이 지점을 지나고,
+	 * "처음 완료 처리한 쪽만"(조건부 UPDATE가 1행) 들어오므로 노트는 답변당 하나다.
+	 */
+	private void requestNote(String userId, String answerId) {
+		if (!noteRepository.existsByAnswerId(answerId)) {
+			// 완료 트랜잭션 안에서 바로 반영해서, 노트 행 문제(제약 위반 등)가 커밋 시점이 아니라 이 자리에서 드러나게 한다
+			noteRepository.saveAndFlush(LearningNote.builder().answerId(answerId).userId(userId).build());
+		}
+		eventPublisher.publishEvent(new NoteRequested(answerId));
 	}
 
 	// 스트릭 행은 온보딩 때 만들어지지만, 없으면 만든다(온보딩 이전 데이터 등)

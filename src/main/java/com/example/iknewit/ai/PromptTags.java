@@ -3,12 +3,13 @@ package com.example.iknewit.ai;
 import java.util.regex.Pattern;
 
 /**
- * 꼬리 질문 프롬프트의 구분 태그(&lt;answer&gt;, &lt;user_message&gt;)를 사용자 입력에서 지운다.
+ * 프롬프트의 구분 태그(&lt;answer&gt;, &lt;user_message&gt;, &lt;chat_message&gt;)를 사용자 입력에서 지운다.
  * 사용자가 태그를 흉내 내서 구분 밖으로 빠져나가 지시문을 넣는 것을 막기 위해서다.
  */
 public final class PromptTags {
 
-	private static final Pattern TAG = Pattern.compile("</?\\s*(answer|user_message)\\s*>", Pattern.CASE_INSENSITIVE);
+	private static final Pattern TAG = Pattern.compile("</?\\s*(answer|user_message|chat_message)\\s*>",
+		Pattern.CASE_INSENSITIVE);
 
 	private PromptTags() {
 	}

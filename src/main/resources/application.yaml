@@ -111,6 +111,18 @@ ai:
     # ai_usage_logs.estimated_cost_usd 계산에 쓴다. 프롬프트가 100K를 넘는 일은 없으므로 상위 단가는 적용하지 않는다
     input-price-per-million-tokens: 0.10
     output-price-per-million-tokens: 0.50
+  note:
+    # 학습 노트(마크다운) 최대 토큰. 판정 JSON보다 훨씬 길어서 피드백(max-tokens)과 따로 둔다. 모델과 단가는 위 설정을 같이 쓴다
+    max-tokens: 4096
+
+learning:
+  auto-complete:
+    # 피드백을 처음 확인한 뒤 이 시간이 지나도 학습 완료를 누르지 않으면 이탈로 보고 자동으로 완료한다
+    after: 30m
+    # 위 조건의 답변을 찾는 작업의 실행 주기 (ISO-8601)
+    check-interval: PT1M
+    # 한 주기에 처리하는 최대 답변 수
+    batch-size: 100
 
 app:
   # CORS 허용 origin (쉼표로 여러 개 가능). 쿠키 인증을 쓰므로 "*" 불가. 소셜 로그인 후 리다이렉트는 첫 번째 값 사용
