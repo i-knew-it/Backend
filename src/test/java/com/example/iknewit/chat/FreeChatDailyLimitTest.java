@@ -214,7 +214,8 @@ class FreeChatDailyLimitTest {
 
 		// 본문 없음, 빈 값, 공백뿐, 유니코드 공백뿐(전각 공백·NBSP·제로 폭 공백), NUL 포함, 501자는 모두 AI를 부르기 전에 걸러진다
 		for (String body : new String[] {null, "{}", "{\"content\":\"\"}", "{\"content\":\"   \"}",
-			"{\"content\":\"\\u3000\\u00a0\\u200b\"}", "{\"content\":\"안녕\\u0000하세요\"}",
+			"{\"content\":\"\\u3000\\u00a0\\u200b\"}", "{\"content\":\"\\u0085\"}", "{\"content\":\"\\u3164\\u115f\\u1160\\uffa0\"}",
+			"{\"content\":\"안녕\\u0000하세요\"}",
 			"{\"content\":\"" + "가".repeat(501) + "\"}"}) {
 			assertThat(chat(user, body).getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);
 		}

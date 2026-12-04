@@ -17,7 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 자유 채팅의 사용량 로그가 실제 DB에 answer_id 없이 CHAT으로 저장되는지 검증한다. 다른 자유 채팅 테스트는 사용량 저장소를
- * 가짜로 바꿔서 이 매핑(ai_feature enum, null answer_id)을 보지 못하므로 따로 둔다.
+ * 가짜로 바꿔서 이 매핑(ai_feature enum, null answer_id)을 보지 못하므로 따로 둔다. 사용량 정보가 없을 때 저장하지 않는
+ * 동작은 DB의 행 수가 아니라 저장소의 save 호출로 FreeChatApiTest가 검증한다(행 수는 같은 DB의 다른 요청에 영향받는다).
  * 롤백되는 트랜잭션이라 DB에 아무것도 남지 않고, 같은 DB의 다른 요청이 남긴 로그와 섞이지 않도록 이 테스트만의 고유한
  * 토큰 수로 행을 찾는다. 로컬 DB와 local 프로필 필요.
  */
@@ -49,17 +50,5 @@ class FreeChatUsageLogPersistenceTest {
 			.add(new BigDecimal("12").multiply(new BigDecimal("0.50")))
 			.divide(BigDecimal.valueOf(1_000_000), 6, java.math.RoundingMode.HALF_UP);
 		assertThat((BigDecimal) rows.get(0).get("estimated_cost_usd")).isEqualByComparingTo(expected);
-	}
-
-	@Test
-	void 사용량_정보가_없으면_로그를_남기지_않는다() {
-		long before = jdbcTemplate.queryForObject("select count(*) from ai_usage_logs where prompt_tokens = 424242 and completion_tokens = 4242",
-			Long.class);
-
-		freeChatService.recordUsage(null);
-		entityManager.flush();
-
-		assertThat(jdbcTemplate.queryForObject("select count(*) from ai_usage_logs where prompt_tokens = 424242 and completion_tokens = 4242",
-			Long.class)).isEqualTo(before);
 	}
 }

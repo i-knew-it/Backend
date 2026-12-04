@@ -474,8 +474,10 @@ class ChatApiTest {
 		Answer answer = saveAnswer(user);
 
 		// 전각 공백(U+3000), NBSP(U+00A0), 제로 폭 공백(U+200B), BOM(U+FEFF)만 있는 메시지. JSON 이스케이프로 보낸다
+		// NEL(U+0085)과 한글 채움 문자(U+3164·U+115F·U+1160·U+FFA0)만 있는 메시지도 같다
 		for (String body : new String[] {"{\"content\":\"\\u3000\"}", "{\"content\":\"\\u00a0\\u3000\\u00a0\"}",
-			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}"}) {
+			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}", "{\"content\":\"\\u0085\"}",
+			"{\"content\":\"\\u3164\\u115f\\u1160\\uffa0\"}"}) {
 			MvcResult result = chat(user, answer.getId(), body);
 
 			assertThat(result.getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);

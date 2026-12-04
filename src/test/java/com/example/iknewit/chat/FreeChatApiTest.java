@@ -439,8 +439,10 @@ class FreeChatApiTest {
 		User user = saveUser();
 
 		// 전각 공백(U+3000), NBSP(U+00A0), 제로 폭 공백(U+200B), BOM(U+FEFF)만 있는 메시지. JSON 이스케이프로 보낸다
+		// NEL(U+0085)과 한글 채움 문자(U+3164·U+115F·U+1160·U+FFA0)만 있는 메시지도 같다
 		for (String body : new String[] {"{\"content\":\"\\u3000\"}", "{\"content\":\"\\u00a0\\u3000\\u00a0\"}",
-			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}"}) {
+			"{\"content\":\"\\u200b\\u200b\"}", "{\"content\":\"\\ufeff \\t\"}", "{\"content\":\"\\u0085\"}",
+			"{\"content\":\"\\u3164\\u115f\\u1160\\uffa0\"}"}) {
 			MvcResult result = chat(user, body);
 
 			assertThat(result.getResponse().getStatus()).as("본문: %s", body).isEqualTo(400);
@@ -461,6 +463,26 @@ class FreeChatApiTest {
 
 		assertThat(sentTurns().get(0).content()).isEqualTo("자바의  HashMap은\n어떻게 동작해?");
 		assertThat(saved(user).get(0).getContent()).isEqualTo("자바의  HashMap은\n어떻게 동작해?");
+	}
+
+	@Test
+	void 사용량_정보가_없으면_저장소에_저장을_요청하지_않는다() {
+		freeChatService.recordUsage(null);
+
+		// 저장 호출 자체를 본다(DB의 행 수가 아니라). 같은 DB의 다른 요청이 남긴 로그에 영향받지 않는다
+		verify(usageLogRepository, never()).save(any(AiUsageLog.class));
+		assertThat(savedUsageLogs()).isEmpty();
+	}
+
+	@Test
+	void 응답에_사용량이_없어도_대화는_저장하고_사용량_로그는_남기지_않는다() throws Exception {
+		User user = saveUser();
+		FreeChatService.PreparedFreeTurn turn = freeChatService.prepare(user.getId(), "내 질문입니다");
+
+		freeChatService.commit(user.getId(), turn, new ChatReply("응답", null), () -> true);
+
+		assertThat(saved(user)).extracting(FreeChatMessage::getRole).containsExactly(ChatRole.USER, ChatRole.ASSISTANT);
+		verify(usageLogRepository, never()).save(any(AiUsageLog.class));
 	}
 
 	@Test

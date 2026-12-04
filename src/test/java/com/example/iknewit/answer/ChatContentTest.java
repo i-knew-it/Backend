@@ -27,6 +27,27 @@ class ChatContentTest {
 	}
 
 	@Test
+	void 양끝의_NEL_U0085도_지운다() {
+		// NEL은 줄 바꿈 제어 문자라 Character.isWhitespace·isSpaceChar가 공백으로 보지 않는다
+		assertThat(ChatContent.normalize("\u0085안녕하세요\u0085")).isEqualTo("안녕하세요");
+		assertThat(ChatContent.normalize("\u0085\u0085")).isEmpty();
+	}
+
+	@Test
+	void 양끝의_한글_채움_문자도_지운다() {
+		// 한글 채움(U+3164), 초성 채움(U+115F), 중성 채움(U+1160), 반각 한글 채움(U+FFA0): 화면에서는 비어 보인다
+		assertThat(ChatContent.normalize("ㅤᅟᅠﾠ안녕하세요ㅤ")).isEqualTo("안녕하세요");
+		assertThat(ChatContent.normalize("ㅤ")).isEmpty();
+		assertThat(ChatContent.normalize("ᅟᅠ ㅤﾠ")).isEmpty();
+	}
+
+	@Test
+	void 메시지_안쪽의_NEL과_한글_채움_문자는_그대로_둔다() {
+		assertThat(ChatContent.normalize("\u0085안\u0085녕\u0085")).isEqualTo("안\u0085녕");
+		assertThat(ChatContent.normalize("ㅤ안ㅤ녕ㅤ")).isEqualTo("안ㅤ녕");
+	}
+
+	@Test
 	void 공백만_있으면_빈_문자열이다() {
 		assertThat(ChatContent.normalize("   ")).isEmpty();
 		assertThat(ChatContent.normalize("　 ​﻿ \t\n")).isEmpty();
