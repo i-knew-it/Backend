@@ -10,7 +10,6 @@ import com.example.iknewit.ai.AiFeedbackException;
 import com.example.iknewit.ai.AiNoteService;
 import com.example.iknewit.ai.NoteResult;
 import com.example.iknewit.ai.TokenUsage;
-import com.example.iknewit.answer.AbandonedLearningScheduler;
 import com.example.iknewit.answer.Answer;
 import com.example.iknewit.answer.AnswerCompletionService;
 import com.example.iknewit.answer.AnswerRepository;
@@ -59,8 +58,6 @@ class NoteFlowTest {
 
 	@Autowired
 	AnswerCompletionService completionService;
-	@Autowired
-	AbandonedLearningScheduler abandonedScheduler;
 	@Autowired
 	NoteService noteService;
 	@Autowired
@@ -238,11 +235,14 @@ class NoteFlowTest {
 			Timestamp.from(Instant.now().minusSeconds(3600)), answer.getId());
 		when(aiNoteService.generate(anyString(), anyString())).thenReturn(new NoteResult(NOTE_CONTENT, new TokenUsage(900, 600)));
 
+		// 스케줄러 전체 스캔(abandonedScheduler.complete)은 로컬 DB의 다른 답변까지 완료 처리하므로 쓰지 않고, 스케줄러가 대상마다
+		// 부르는 것과 같은 자동 완료 진입점을 이 픽스처의 사용자·답변에만 호출한다(조회 경로는 AbandonedLearningSchedulerTest가 검증한다)
+		Instant cutoff = Instant.now().minusSeconds(1800);
 		List<Outcome<Object>> outcomes = race(List.of(
 			() -> completionService.complete(user.getId(), answer.getId()),
-			() -> abandonedScheduler.complete(Instant.now()),
+			() -> completionService.autoComplete(user.getId(), answer.getId(), cutoff),
 			() -> completionService.complete(user.getId(), answer.getId()),
-			() -> abandonedScheduler.complete(Instant.now())));
+			() -> completionService.autoComplete(user.getId(), answer.getId(), cutoff)));
 
 		assertThat(outcomes).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
 		assertThat(waitUntil(() -> "COMPLETED".equals(noteStatus(answer)))).isTrue();
