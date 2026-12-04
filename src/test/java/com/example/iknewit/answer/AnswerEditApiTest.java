@@ -376,8 +376,8 @@ class AnswerEditApiTest {
 		User user = saveUser();
 		Answer answer = saveAnswer(user);
 		setState(answer, FeedbackStatus.COMPLETED, 0);
-		// 대화가 비어 있는 첫 호출을 준비한다(마지막 메시지 id만으로는 수정을 알 수 없는 경우)
-		ChatService.PreparedTurn turn = chatService.prepare(user.getId(), answer.getId(), null);
+		// 대화가 비어 있는 상태에서 첫 메시지를 준비한다(마지막 메시지 id만으로는 수정을 알 수 없는 경우)
+		ChatService.PreparedTurn turn = chatService.prepare(user.getId(), answer.getId(), "수정 전에 보낸 질문입니다");
 
 		editTo(user, answer.getId(), "그 사이에 고친 답변입니다").andExpect(status().isAccepted());
 
