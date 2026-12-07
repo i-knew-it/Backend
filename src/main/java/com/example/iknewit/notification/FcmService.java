@@ -32,7 +32,12 @@ public class FcmService {
 	/**
 	 * 발송 결과. tokenCount가 0이면 보낼 기기가 없었던 것이고, removedTokenCount는 만료·미등록으로 지운 토큰 수다.
 	 */
-	public record SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount) {
+	public record SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount,
+		int uncertainCount) {
+
+		public SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount) {
+			this(tokenCount, successCount, failureCount, removedTokenCount, 0);
+		}
 	}
 
 	public SendOutcome sendToUser(String userId, String title, String body, Map<String, String> data) {
@@ -48,9 +53,10 @@ public class FcmService {
 
 		// 만료·미등록 토큰은 더 쓸 수 없으니 지운다. 일시적 실패(서버 오류 등)의 토큰은 그대로 둔다
 		int removed = removeInvalidTokens(userId, result);
-		log.info("FCM 발송: 토큰 {}개, 성공 {}건, 실패 {}건, 삭제한 토큰 {}개", tokens.size(), result.successCount(),
-			result.failureCount(), removed);
-		return new SendOutcome(tokens.size(), result.successCount(), result.failureCount(), removed);
+		log.info("FCM 발송: 토큰 {}개, 성공 {}건, 실패 {}건(보냈는지 알 수 없음 {}건), 삭제한 토큰 {}개", tokens.size(),
+			result.successCount(), result.failureCount(), result.uncertainCount(), removed);
+		return new SendOutcome(tokens.size(), result.successCount(), result.failureCount(), removed,
+			result.uncertainCount());
 	}
 
 	/**

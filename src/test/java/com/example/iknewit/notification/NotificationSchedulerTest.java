@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -517,6 +518,72 @@ class NotificationSchedulerTest {
 		assertThat(sent).isEqualTo(1);
 		assertThat(sentTokenLists()).containsExactly(first.tokens());
 		assertThat(logRepository.existsByUserIdAndSentDate(second.userId(), SEOUL_DATE)).isFalse();
+	}
+
+	@Test
+	void 보냈는지_알_수_없는_실패는_선점을_유지해_다시_보내지_않는다() {
+		saveQuestion("질문");
+		Fixture user = seoulUser();
+		// 응답을 기다리다 끊겼다: FCM이 이미 처리했을 수 있다
+		doReturn(PushResult.allUncertain(1)).when(pushSender).send(any(), any());
+
+		assertThat(scheduler.run(NOW)).isZero();
+
+		// 선점을 풀면 다음 주기에 같은 알림이 다시 가므로 유지한다. 토큰도 지우지 않는다
+		assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), SEOUL_DATE)).isTrue();
+		assertThat(tokenRepository.findByUserIdOrderByUpdatedAtAscIdAsc(user.userId())).hasSize(1);
+		assertThat(scheduler.run(NOW.plusSeconds(60))).isZero();
+		verify(pushSender, times(1)).send(any(), any());
+	}
+
+	@Test
+	void 앞_사용자를_처리하는_사이_시각이_윈도우를_넘기면_뒤_사용자에게는_보내지_않는다() {
+		saveQuestion("질문");
+		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
+		users.sort(java.util.Comparator.comparing(Fixture::userId));
+		Fixture first = users.get(0);
+		Fixture second = users.get(1);
+		AtomicReference<Instant> clock = new AtomicReference<>(NOW);
+		// 첫 사용자 발송이 오래 걸려 서울 09:31이 되었다(알림 시각 09:00에서 31분, 윈도우 30분 밖)
+		doAnswer(invocation -> {
+			clock.set(NOW.plus(Duration.ofMinutes(31)));
+			List<String> tokens = invocation.getArgument(0);
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		int sent = scheduler.run(clock::get);
+
+		assertThat(sent).isEqualTo(1);
+		assertThat(sentTokenLists()).containsExactly(first.tokens());
+		assertThat(logRepository.existsByUserIdAndSentDate(second.userId(), SEOUL_DATE)).isFalse();
+	}
+
+	@Test
+	void 사용자마다_새로_얻은_시각으로_재확인과_발송_이력을_만든다() {
+		saveQuestion("질문");
+		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
+		users.sort(java.util.Comparator.comparing(Fixture::userId));
+		Fixture first = users.get(0);
+		Fixture second = users.get(1);
+		AtomicReference<Instant> clock = new AtomicReference<>(NOW);
+		// 첫 사용자 발송에 5분이 걸렸다(둘째도 아직 윈도우 안이다)
+		Instant later = NOW.plus(Duration.ofMinutes(5));
+		doAnswer(invocation -> {
+			clock.set(later);
+			List<String> tokens = invocation.getArgument(0);
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		assertThat(scheduler.run(clock::get)).isEqualTo(2);
+
+		// 첫 사용자는 주기 시작 시각, 둘째는 그 사이 흐른 현재 시각으로 선점한다(옛 시각을 재사용하지 않는다)
+		assertThat(sentAt(first.userId())).isEqualTo(NOW);
+		assertThat(sentAt(second.userId())).isEqualTo(later);
+	}
+
+	private Instant sentAt(String userId) {
+		return jdbcTemplate.queryForObject("select sent_at from notification_logs where user_id = ?",
+			java.sql.Timestamp.class, userId).toInstant();
 	}
 
 	@Test

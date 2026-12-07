@@ -1,5 +1,6 @@
 package com.example.iknewit.notification;
 
+import com.google.firebase.ErrorCode;
 import com.google.firebase.messaging.BatchResponse;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
@@ -42,11 +43,33 @@ public class FirebasePushSender implements PushSender {
 			.build();
 		try {
 			return toResult(tokens, messaging.sendEachForMulticast(multicast));
-		} catch (FirebaseMessagingException | RuntimeException e) {
-			// 네트워크·인증 등으로 호출 자체가 실패했다. 토큰이 잘못된 것은 아니므로 토큰은 지우지 않는다
+		} catch (FirebaseMessagingException e) {
+			// 호출 자체가 실패했다. 토큰이 잘못된 것은 아니므로 토큰은 지우지 않는다. 응답을 기다리다 끊긴 것이면 FCM이
+			// 이미 처리했을 수 있어 확정 실패로 보지 않는다
+			log.warn("FCM 호출이 실패했습니다: {}, code={}", e.getClass().getSimpleName(), e.getErrorCode());
+			return isUncertain(e.getErrorCode()) ? PushResult.allUncertain(tokens.size())
+				: PushResult.allFailed(tokens.size());
+		} catch (RuntimeException e) {
+			// 원인을 알 수 없는 예외는 보냈는지 알 수 없는 것으로 본다(중복 발송보다 안전한 쪽)
 			log.warn("FCM 호출이 실패했습니다: {}", e.getClass().getSimpleName());
-			return PushResult.allFailed(tokens.size());
+			return PushResult.allUncertain(tokens.size());
 		}
+	}
+
+	/**
+	 * 실패했지만 FCM이 요청을 이미 처리했을 수 있는가. SDK 9.12.0은 응답을 기다리다 끊기면 DEADLINE_EXCEEDED(읽기
+	 * 타임아웃)·UNKNOWN(그 밖의 IO 오류, 응답 해석 실패), HTTP 500은 INTERNAL로 돌려주므로 이들은 불명확하다.
+	 * DNS·경로 오류와 503은 UNAVAILABLE이고, 인증·할당량·인자 오류는 FCM이 받아들이지 않은 것이라 확정 실패다.
+	 * 코드를 알 수 없으면 불명확으로 본다.
+	 */
+	static boolean isUncertain(ErrorCode code) {
+		if (code == null) {
+			return true;
+		}
+		return switch (code) {
+			case UNKNOWN, INTERNAL, DEADLINE_EXCEEDED, DATA_LOSS, CANCELLED, ABORTED -> true;
+			default -> false;
+		};
 	}
 
 	/**
@@ -57,21 +80,24 @@ public class FirebasePushSender implements PushSender {
 		List<SendResponse> responses = response.getResponses();
 		int success = 0;
 		int failure = 0;
+		int uncertain = 0;
 		List<String> invalid = new ArrayList<>();
 		for (int i = 0; i < tokens.size(); i++) {
-			// 응답 수가 토큰 수와 다르면 받지 못한 토큰은 실패로 센다
+			// 응답 수가 토큰 수와 다르면 받지 못한 토큰은 실패로 세고, 보냈는지 알 수 없는 것으로 본다
 			SendResponse sendResponse = i < responses.size() ? responses.get(i) : null;
 			if (sendResponse != null && sendResponse.isSuccessful()) {
 				success++;
 				continue;
 			}
 			failure++;
-			if (sendResponse != null && sendResponse.getException() != null && isInvalidToken(
-				sendResponse.getException().getMessagingErrorCode())) {
+			FirebaseMessagingException exception = sendResponse == null ? null : sendResponse.getException();
+			if (exception != null && isInvalidToken(exception.getMessagingErrorCode())) {
 				invalid.add(tokens.get(i));
+			} else if (exception == null || isUncertain(exception.getErrorCode())) {
+				uncertain++;
 			}
 		}
-		return new PushResult(success, failure, invalid);
+		return new PushResult(success, failure, invalid, uncertain);
 	}
 
 	private static boolean isInvalidToken(MessagingErrorCode code) {

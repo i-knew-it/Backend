@@ -25,12 +25,23 @@ public interface PushSender {
 
 	/**
 	 * 발송 결과. failureCount는 invalidTokens를 포함한 모든 실패 수이고, invalidTokens는 더 이상 쓸 수 없는 토큰
-	 * (만료·등록 해제·형식 오류)이라 지워야 하는 것들이다.
+	 * (만료·등록 해제·형식 오류)이라 지워야 하는 것들이다. uncertainCount는 실패 중 FCM이 이미 처리했을 수도 있어 보냈는지
+	 * 알 수 없는 수다(응답을 기다리다 끊긴 경우 등). 확정 실패와 달리 이 경우에 같은 알림을 다시 보내면 중복될 수 있다.
 	 */
-	record PushResult(int successCount, int failureCount, List<String> invalidTokens) {
+	record PushResult(int successCount, int failureCount, List<String> invalidTokens, int uncertainCount) {
 
+		public PushResult(int successCount, int failureCount, List<String> invalidTokens) {
+			this(successCount, failureCount, invalidTokens, 0);
+		}
+
+		/** 전부 확실히 보내지 못했다(FCM이 받지 않았다). 다시 시도해도 중복되지 않는다 */
 		public static PushResult allFailed(int tokenCount) {
-			return new PushResult(0, tokenCount, List.of());
+			return new PushResult(0, tokenCount, List.of(), 0);
+		}
+
+		/** 전부 실패했지만 보냈는지 알 수 없다. 다시 시도하면 중복될 수 있다 */
+		public static PushResult allUncertain(int tokenCount) {
+			return new PushResult(0, tokenCount, List.of(), tokenCount);
 		}
 	}
 }

@@ -3,6 +3,7 @@ package com.example.iknewit.notification;
 import com.example.iknewit.notification.NotificationDispatcher.Result;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,14 +35,22 @@ public class NotificationScheduler {
 	@Scheduled(fixedDelayString = "${notification.scheduler.interval:PT1M}",
 		initialDelayString = "${notification.scheduler.interval:PT1M}")
 	public void sendDueNotifications() {
-		run(Instant.now());
+		run(Instant::now);
 	}
 
 	/**
-	 * 기준 시각의 알림 대상에게 보내고, 실제로 보낸(한 기기 이상 성공한) 사용자 수를 돌려준다. 시각을 받는 이유는
-	 * 테스트에서 기준 시점을 고정하기 위해서다.
+	 * 고정한 기준 시각의 알림 대상에게 보낸다. 시각을 받는 이유는 테스트에서 기준 시점을 고정하기 위해서다.
 	 */
 	public int run(Instant now) {
+		return run(() -> now);
+	}
+
+	/**
+	 * 알림 대상에게 보내고, 실제로 보낸(한 기기 이상 성공한) 사용자 수를 돌려준다. 시각은 페이지를 읽을 때와 사용자 한 명을
+	 * 처리할 때마다 새로 얻는다. 한 주기가 길어지면(앞 사용자들의 FCM 호출이 걸리면) 주기 시작 시각은 어느새 옛 시각이라
+	 * 윈도우가 이미 지났거나 날짜가 넘어갔는데도 보내거나 발송 날짜(선점 키)를 옛 날짜로 만들 수 있기 때문이다.
+	 */
+	public int run(Supplier<Instant> clock) {
 		if (!pushSender.isEnabled()) {
 			return 0;
 		}
@@ -53,14 +62,16 @@ public class NotificationScheduler {
 		// 다시 대상이 된다) 뒤의 사용자가 윈도우가 끝나도록 한 번도 시도되지 않는 일이 없다
 		String cursor = "";
 		while (true) {
-			List<NotificationTarget> targets = settingRepository.findDue(now, windowSeconds, cursor, pageSize);
+			List<NotificationTarget> targets = settingRepository.findDue(clock.get(), windowSeconds, cursor, pageSize);
 			for (NotificationTarget target : targets) {
 				try {
-					// 대상 조회는 스냅샷이라 앞 사용자들의 발송이 걸린 사이 답변하거나 알림을 껐을 수 있다. 보내기 직전에 다시 확인한다
-					if (!settingRepository.isStillDue(target.getUserId(), now, windowSeconds)) {
+					// 대상 조회는 스냅샷이라 앞 사용자들의 발송이 걸린 사이 답변하거나 알림을 껐을 수 있다. 보내기 직전에 현재
+					// 시각으로 다시 확인하고, 같은 시각을 질문 확보와 발송 날짜 계산에도 쓴다(날짜가 서로 어긋나지 않게)
+					Instant current = clock.get();
+					if (!settingRepository.isStillDue(target.getUserId(), current, windowSeconds)) {
 						continue;
 					}
-					if (dispatcher.dispatch(target.getUserId(), target.getTimezone(), now) == Result.SENT) {
+					if (dispatcher.dispatch(target.getUserId(), target.getTimezone(), current) == Result.SENT) {
 						sent++;
 					}
 				} catch (RuntimeException e) {

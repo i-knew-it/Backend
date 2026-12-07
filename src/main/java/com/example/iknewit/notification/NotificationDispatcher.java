@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 /**
  * 사용자 한 명에게 오늘의 질문 알림을 보내는 절차. 순서가 중요하다:
  * 1) 오늘의 질문 확보(배정이 없으면 만든다) → 2) 그날의 발송을 선점(notification_logs, 하루 1회 보장) →
- * 3) FCM 발송(트랜잭션 밖) → 4) 한 건도 못 보냈으면 선점을 풀어 다음 주기에 다시 시도.
+ * 3) FCM 발송(트랜잭션 밖) → 4) 한 건도 확실히 못 보냈으면(보냈는지 알 수 없는 경우는 제외) 선점을 풀어 다음 주기에 다시 시도.
  * 발송 전에 선점하므로 같은 사용자에게 두 번 보내지 않는 쪽이 우선이고, 선점 뒤 서버가 죽으면 그날 알림이 사라질 수 있다.
  * 이 클래스는 트랜잭션을 열지 않는다(각 단계가 자기 트랜잭션으로 바로 커밋된다).
  */
@@ -38,7 +38,9 @@ public class NotificationDispatcher {
 		/** 이미 오늘 발송을 선점한 처리가 있어 건너뛰었다 */
 		ALREADY_CLAIMED,
 		/** 한 건도 보내지 못해 선점을 풀었다. 알림 시각 구간 안에서 다음 주기에 다시 시도한다 */
-		RETRY_LATER
+		RETRY_LATER,
+		/** 한 건도 확실히 보내지 못했지만 FCM이 이미 처리했을 수 있어(응답 대기 중 끊김 등) 선점을 유지했다. 다시 시도하지 않는다 */
+		UNCERTAIN
 	}
 
 	private final QuestionService questionService;
@@ -80,8 +82,14 @@ public class NotificationDispatcher {
 		}
 
 		if (outcome.successCount() == 0) {
-			// 한 기기에도 못 보냈다(FCM 일시 장애 또는 토큰이 모두 만료되어 지워짐). 선점을 풀어 다음 주기에 다시 시도한다.
-			// 토큰이 모두 지워진 경우는 알림 대상 조회가 토큰 없는 사용자를 빼므로 반복되지 않는다
+			if (outcome.uncertainCount() > 0) {
+				// 한 기기에도 확실히 보냈다고는 못 하지만, 응답을 기다리다 끊긴 것처럼 FCM이 이미 처리했을 수도 있다. 선점을
+				// 풀면 다음 주기에 같은 알림이 다시 갈 수 있어서 유지한다(그날 알림이 사라질 수 있지만 중복보다 안전한 쪽)
+				log.warn("알림을 보냈는지 알 수 없어 선점을 유지합니다: userId={}, date={}", userId, sentDate);
+				return Result.UNCERTAIN;
+			}
+			// 한 기기에도 못 보냈다(FCM 일시 장애 또는 토큰이 모두 만료되어 지워짐). 확실히 보내지 못했으니 선점을 풀어 다음
+			// 주기에 다시 시도한다. 토큰이 모두 지워진 경우는 알림 대상 조회가 토큰 없는 사용자를 빼므로 반복되지 않는다
 			releaseQuietly(userId, sentDate);
 			return Result.RETRY_LATER;
 		}
