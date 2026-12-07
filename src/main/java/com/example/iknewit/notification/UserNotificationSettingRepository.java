@@ -17,7 +17,8 @@ public interface UserNotificationSettingRepository extends JpaRepository<UserNot
 	 * 활성 사용자만이다. 이미 답변한 사용자에게는 "오늘의 질문이 도착했어요"가 쓸모없는 알림이 되므로 뺀다. 정확히 그 분만 보지
 	 * 않고 일정 시간을 두는 이유는 서버 재시작·지연으로 한 번 놓쳐도 그날 알림이 사라지지 않게 하기 위해서다. 시각은 같은 날
 	 * 안에서만 비교한다(알림 시각 이후의 시간 차가 윈도우보다 작을 때). :: 캐스트는 네이티브 쿼리의 이름 있는 파라미터와
-	 * 충돌해서 cast를 쓴다.
+	 * 충돌해서 cast를 쓴다. 결과는 user_id 순이고 afterUserId 다음부터 pageSize명씩 읽는다(커서 방식): 실패하거나 건너뛴
+	 * 사용자가 앞에 계속 남아도 뒤의 사용자까지 한 주기 안에 모두 시도하기 위해서다.
 	 */
 	@Query(value = """
 		select s.user_id as userId, u.timezone as timezone
@@ -37,9 +38,10 @@ public interface UserNotificationSettingRepository extends JpaRepository<UserNot
 		  and not exists (select 1 from notification_logs l
 		                  where l.user_id = u.id
 		                    and l.sent_date = cast(cast(:now as timestamptz) at time zone u.timezone as date))
-		order by s.notify_at, s.user_id
-		limit :batchSize
+		  and s.user_id > :afterUserId
+		order by s.user_id
+		limit :pageSize
 		""", nativeQuery = true)
 	List<NotificationTarget> findDue(@Param("now") Instant now, @Param("windowSeconds") double windowSeconds,
-		@Param("batchSize") int batchSize);
+		@Param("afterUserId") String afterUserId, @Param("pageSize") int pageSize);
 }

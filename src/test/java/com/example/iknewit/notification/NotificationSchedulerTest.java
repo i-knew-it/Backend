@@ -25,6 +25,7 @@ import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserLevel;
 import com.example.iknewit.user.UserLevelRepository;
 import com.example.iknewit.user.UserRepository;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -59,6 +60,8 @@ class NotificationSchedulerTest {
 
 	@Autowired
 	NotificationScheduler scheduler;
+	@Autowired
+	NotificationDispatcher dispatcher;
 	@Autowired
 	UserRepository userRepository;
 	@Autowired
@@ -422,7 +425,6 @@ class NotificationSchedulerTest {
 	@Test
 	void 한_사용자의_발송이_예외로_실패해도_다른_사용자는_계속_보낸다() {
 		saveQuestion("질문");
-		// 알림 시각이 이른 사용자가 먼저 처리된다
 		Fixture failing = fixture("Asia/Seoul", LocalTime.of(8, 55), true, true, 1);
 		Fixture healthy = seoulUser();
 		doAnswer(invocation -> {
@@ -440,6 +442,35 @@ class NotificationSchedulerTest {
 		assertThat(logRepository.existsByUserIdAndSentDate(failing.userId(), SEOUL_DATE)).isFalse();
 		assertThat(logRepository.existsByUserIdAndSentDate(healthy.userId(), SEOUL_DATE)).isTrue();
 		assertThat(tokenRepository.findByUserIdOrderByUpdatedAtAscIdAsc(failing.userId())).hasSize(1);
+	}
+
+	@Test
+	void 페이지_크기보다_대상이_많아도_실패한_사용자_뒤의_사용자까지_한_주기에_모두_시도한다() {
+		saveQuestion("질문");
+		// 페이지 크기 2, 대상 5명 중 3명은 FCM 장애로 실패한다. 실패한 사용자가 앞쪽을 계속 차지해도 나머지가 밀리지 않아야 한다
+		List<Fixture> users = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			users.add(seoulUser());
+		}
+		List<List<String>> failingTokens = users.stream().sorted(java.util.Comparator.comparing(Fixture::userId))
+			.limit(3).map(Fixture::tokens).toList();
+		doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			return failingTokens.contains(tokens) ? PushResult.allFailed(tokens.size())
+				: new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+		NotificationScheduler paged = new NotificationScheduler(settingRepository, dispatcher, pushSender,
+			new NotificationSchedulerProperties(Duration.ofMinutes(30), 2));
+
+		int sent = paged.run(NOW);
+
+		// user_id 순으로 앞의 3명이 실패해도 뒤의 2명까지 시도되어 보내졌다
+		assertThat(sent).isEqualTo(2);
+		verify(pushSender, times(5)).send(any(), any());
+		for (Fixture user : users) {
+			boolean failed = failingTokens.contains(user.tokens());
+			assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), SEOUL_DATE)).isEqualTo(!failed);
+		}
 	}
 
 	@Test

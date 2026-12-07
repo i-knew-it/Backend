@@ -45,21 +45,33 @@ public class NotificationScheduler {
 		if (!pushSender.isEnabled()) {
 			return 0;
 		}
-		List<NotificationTarget> targets = settingRepository.findDue(now,
-			properties.catchUpWindow().toSeconds(), properties.batchSize());
+		int pageSize = properties.batchSize();
+		long windowSeconds = properties.catchUpWindow().toSeconds();
+		int handled = 0;
 		int sent = 0;
-		for (NotificationTarget target : targets) {
-			try {
-				if (dispatcher.dispatch(target.getUserId(), target.getTimezone(), now) == Result.SENT) {
-					sent++;
+		// user_id 커서로 페이지를 넘기며 대상을 끝까지 처리한다. 앞쪽에 실패하거나 건너뛴 사용자가 쌓여도(그들은 다음 주기에
+		// 다시 대상이 된다) 뒤의 사용자가 윈도우가 끝나도록 한 번도 시도되지 않는 일이 없다
+		String cursor = "";
+		while (true) {
+			List<NotificationTarget> targets = settingRepository.findDue(now, windowSeconds, cursor, pageSize);
+			for (NotificationTarget target : targets) {
+				try {
+					if (dispatcher.dispatch(target.getUserId(), target.getTimezone(), now) == Result.SENT) {
+						sent++;
+					}
+				} catch (RuntimeException e) {
+					// 한 사용자의 실패가 다음 사용자를 막지 않는다. 예외 메시지에는 토큰·내용이 섞일 수 있어 클래스만 남긴다
+					log.error("알림 처리에 실패했습니다: userId={}, error={}", target.getUserId(), e.getClass().getSimpleName());
 				}
-			} catch (RuntimeException e) {
-				// 한 사용자의 실패가 다음 사용자를 막지 않는다. 예외 메시지에는 토큰·내용이 섞일 수 있어 클래스만 남긴다
-				log.error("알림 처리에 실패했습니다: userId={}, error={}", target.getUserId(), e.getClass().getSimpleName());
 			}
+			handled += targets.size();
+			if (targets.size() < pageSize) {
+				break;
+			}
+			cursor = targets.get(targets.size() - 1).getUserId();
 		}
-		if (!targets.isEmpty()) {
-			log.info("알림 처리: 대상 {}명, 발송 {}명", targets.size(), sent);
+		if (handled > 0) {
+			log.info("알림 처리: 대상 {}명, 발송 {}명", handled, sent);
 		}
 		return sent;
 	}

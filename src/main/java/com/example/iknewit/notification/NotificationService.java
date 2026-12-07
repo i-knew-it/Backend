@@ -53,7 +53,8 @@ public class NotificationService {
 		List<UserFcmToken> tokens = tokenRepository.findByUserIdOrderByUpdatedAtAscIdAsc(userId);
 		int excess = tokens.size() - MAX_TOKENS_PER_USER;
 		if (excess > 0) {
-			tokenRepository.deleteByTokens(tokens.subList(0, excess).stream().map(UserFcmToken::getToken).toList());
+			tokenRepository.deleteByUserIdAndTokens(userId,
+				tokens.subList(0, excess).stream().map(UserFcmToken::getToken).toList());
 		}
 	}
 

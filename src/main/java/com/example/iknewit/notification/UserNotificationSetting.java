@@ -12,12 +12,15 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
+// 바뀐 컬럼만 UPDATE한다. 전체 컬럼을 쓰면 enabled와 notifyAt을 동시에 바꾼 요청이 서로의 항목을 옛 값으로 되돌린다
+@DynamicUpdate
 @Table(name = "user_notification_settings")
 public class UserNotificationSetting extends BaseTimeEntity {
 

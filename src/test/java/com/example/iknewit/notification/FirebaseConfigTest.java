@@ -75,6 +75,31 @@ class FirebaseConfigTest {
 	}
 
 	@Test
+	void FCM_호출에_유한한_타임아웃을_기본으로_설정한다() throws Exception {
+		Path file = writeFakeServiceAccount();
+
+		runner.withPropertyValues("firebase.credentials-path=" + file).run(context -> {
+			FirebaseApp app = context.getBean(FirebaseApp.class);
+			assertThat(app.getOptions().getConnectTimeout()).isEqualTo(5000);
+			assertThat(app.getOptions().getReadTimeout()).isEqualTo(10000);
+			assertThat(app.getOptions().getWriteTimeout()).isEqualTo(10000);
+		});
+	}
+
+	@Test
+	void 타임아웃은_설정으로_바꿀_수_있다() throws Exception {
+		Path file = writeFakeServiceAccount();
+
+		runner.withPropertyValues("firebase.credentials-path=" + file, "firebase.connect-timeout-ms=1000",
+			"firebase.read-timeout-ms=2000", "firebase.write-timeout-ms=3000").run(context -> {
+				FirebaseApp app = context.getBean(FirebaseApp.class);
+				assertThat(app.getOptions().getConnectTimeout()).isEqualTo(1000);
+				assertThat(app.getOptions().getReadTimeout()).isEqualTo(2000);
+				assertThat(app.getOptions().getWriteTimeout()).isEqualTo(3000);
+			});
+	}
+
+	@Test
 	void 경로를_줬는데_파일을_읽을_수_없으면_조용히_끄지_않고_기동을_실패시킨다() {
 		runner.withPropertyValues("firebase.credentials-path=" + tempDir.resolve("없는-파일.json")).run(context -> {
 			assertThat(context).hasFailed();

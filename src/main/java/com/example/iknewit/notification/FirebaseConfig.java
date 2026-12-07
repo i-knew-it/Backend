@@ -27,10 +27,17 @@ public class FirebaseConfig {
 
 	@Bean(destroyMethod = "delete")
 	@ConditionalOnExpression("!'${firebase.credentials-path:}'.isBlank()")
-	FirebaseApp firebaseApp(@Value("${firebase.credentials-path}") String credentialsPath) {
+	FirebaseApp firebaseApp(@Value("${firebase.credentials-path}") String credentialsPath,
+		@Value("${firebase.connect-timeout-ms:5000}") int connectTimeoutMs,
+		@Value("${firebase.read-timeout-ms:10000}") int readTimeoutMs,
+		@Value("${firebase.write-timeout-ms:10000}") int writeTimeoutMs) {
 		try (InputStream in = new FileInputStream(credentialsPath)) {
+			// 타임아웃이 없으면 응답 없는 FCM 호출이 스케줄러 스레드를 무한히 붙잡아 다른 주기 작업까지 멈춘다
 			FirebaseOptions options = FirebaseOptions.builder()
 				.setCredentials(GoogleCredentials.fromStream(in))
+				.setConnectTimeout(connectTimeoutMs)
+				.setReadTimeout(readTimeoutMs)
+				.setWriteTimeout(writeTimeoutMs)
 				.build();
 			return FirebaseApp.initializeApp(options);
 		} catch (IOException e) {

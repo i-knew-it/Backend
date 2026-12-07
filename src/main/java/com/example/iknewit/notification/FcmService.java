@@ -47,9 +47,25 @@ public class FcmService {
 		PushResult result = pushSender.send(tokens, new PushMessage(title, body, data));
 
 		// 만료·미등록 토큰은 더 쓸 수 없으니 지운다. 일시적 실패(서버 오류 등)의 토큰은 그대로 둔다
-		int removed = result.invalidTokens().isEmpty() ? 0 : tokenRepository.deleteByTokens(result.invalidTokens());
+		int removed = removeInvalidTokens(result);
 		log.info("FCM 발송: 토큰 {}개, 성공 {}건, 실패 {}건, 삭제한 토큰 {}개", tokens.size(), result.successCount(),
 			result.failureCount(), removed);
 		return new SendOutcome(tokens.size(), result.successCount(), result.failureCount(), removed);
+	}
+
+	/**
+	 * 토큰 정리는 부가 작업이다. 여기서 실패해도 이미 끝난 발송 결과를 덮어쓰면 안 된다(성공한 발송이 실패로 보고되면
+	 * 선점이 풀려 다음 주기에 같은 알림이 다시 간다). 못 지운 토큰은 다음 발송에서 다시 거절되어 그때 지워진다.
+	 */
+	private int removeInvalidTokens(PushResult result) {
+		if (result.invalidTokens().isEmpty()) {
+			return 0;
+		}
+		try {
+			return tokenRepository.deleteByTokens(result.invalidTokens());
+		} catch (RuntimeException e) {
+			log.error("만료 토큰 삭제에 실패했습니다: error={}", e.getClass().getSimpleName());
+			return 0;
+		}
 	}
 }
