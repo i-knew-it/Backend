@@ -3,6 +3,7 @@ package com.example.iknewit.notification;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.iknewit.notification.FcmService.SendOutcome;
@@ -26,7 +27,7 @@ class FcmServiceTest {
 	void 만료_토큰_삭제가_실패해도_이미_끝난_발송_결과를_그대로_돌려준다() {
 		when(tokenRepository.findByUserIdOrderByUpdatedAtAscIdAsc("user-1")).thenReturn(List.of(token("a"), token("b")));
 		when(pushSender.send(any(), any())).thenReturn(new PushResult(1, 1, List.of("b")));
-		when(tokenRepository.deleteByTokens(any())).thenThrow(new IllegalStateException("DB 오류"));
+		when(tokenRepository.deleteByUserIdAndTokens(any(), any())).thenThrow(new IllegalStateException("DB 오류"));
 
 		SendOutcome outcome = service.sendToUser("user-1", "제목", "본문", Map.of());
 
@@ -34,5 +35,18 @@ class FcmServiceTest {
 		assertThat(outcome.successCount()).isEqualTo(1);
 		assertThat(outcome.failureCount()).isEqualTo(1);
 		assertThat(outcome.removedTokenCount()).isZero();
+	}
+
+	@Test
+	void 만료_토큰은_발송한_사용자의_것만_지운다() {
+		when(tokenRepository.findByUserIdOrderByUpdatedAtAscIdAsc("user-1")).thenReturn(List.of(token("a"), token("b")));
+		when(pushSender.send(any(), any())).thenReturn(new PushResult(1, 1, List.of("b")));
+		when(tokenRepository.deleteByUserIdAndTokens("user-1", List.of("b"))).thenReturn(1);
+
+		SendOutcome outcome = service.sendToUser("user-1", "제목", "본문", Map.of());
+
+		// 조회한 뒤 다른 계정으로 옮겨간 토큰까지 지우지 않도록 소유자 조건으로 지운다
+		assertThat(outcome.removedTokenCount()).isEqualTo(1);
+		verify(tokenRepository).deleteByUserIdAndTokens("user-1", List.of("b"));
 	}
 }

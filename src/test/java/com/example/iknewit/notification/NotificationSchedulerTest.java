@@ -474,6 +474,52 @@ class NotificationSchedulerTest {
 	}
 
 	@Test
+	void 대상으로_읽은_뒤_발송_전에_답변한_사용자에게는_보내지_않는다() {
+		Question question = saveQuestion("질문");
+		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
+		users.sort(java.util.Comparator.comparing(Fixture::userId));
+		Fixture first = users.get(0);
+		Fixture second = users.get(1);
+		// 첫 사용자에게 보내는 동안 둘째 사용자가 답변한다(조회는 이미 끝난 뒤다)
+		doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			if (tokens.equals(first.tokens())) {
+				saveAnswer(second, question, SEOUL_DATE);
+			}
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		int sent = scheduler.run(NOW);
+
+		assertThat(sent).isEqualTo(1);
+		assertThat(sentTokenLists()).containsExactly(first.tokens());
+		assertThat(logRepository.existsByUserIdAndSentDate(second.userId(), SEOUL_DATE)).isFalse();
+	}
+
+	@Test
+	void 대상으로_읽은_뒤_발송_전에_알림을_끈_사용자에게는_보내지_않는다() {
+		saveQuestion("질문");
+		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
+		users.sort(java.util.Comparator.comparing(Fixture::userId));
+		Fixture first = users.get(0);
+		Fixture second = users.get(1);
+		doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			if (tokens.equals(first.tokens())) {
+				jdbcTemplate.update("update user_notification_settings set enabled = false where user_id = ?",
+					second.userId());
+			}
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		int sent = scheduler.run(NOW);
+
+		assertThat(sent).isEqualTo(1);
+		assertThat(sentTokenLists()).containsExactly(first.tokens());
+		assertThat(logRepository.existsByUserIdAndSentDate(second.userId(), SEOUL_DATE)).isFalse();
+	}
+
+	@Test
 	void 푸시_발송이_꺼져_있으면_대상을_찾지도_배정하지도_이력을_남기지도_않는다() {
 		when(pushSender.isEnabled()).thenReturn(false);
 		saveQuestion("질문");

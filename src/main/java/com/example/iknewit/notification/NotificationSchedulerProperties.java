@@ -14,8 +14,9 @@ public record NotificationSchedulerProperties(
 	@DefaultValue("200") int batchSize) {
 
 	public NotificationSchedulerProperties {
-		if (catchUpWindow == null || catchUpWindow.isZero() || catchUpWindow.isNegative()) {
-			throw new IllegalStateException("notification.scheduler.catch-up-window는 양수여야 합니다.");
+		// 쿼리에는 초 단위로 넘기므로(toSeconds) 1초 미만이면 0초가 되어 조건이 항상 거짓이 되고 알림이 조용히 멈춘다
+		if (catchUpWindow == null || catchUpWindow.compareTo(Duration.ofSeconds(1)) < 0) {
+			throw new IllegalStateException("notification.scheduler.catch-up-window는 1초 이상이어야 합니다.");
 		}
 		if (batchSize <= 0) {
 			throw new IllegalStateException("notification.scheduler.batch-size는 양수여야 합니다.");

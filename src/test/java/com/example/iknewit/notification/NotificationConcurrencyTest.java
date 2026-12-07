@@ -10,6 +10,10 @@ import java.time.LocalTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +28,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"spring.datasource.hikari.maximum-pool-size=5", "spring.datasource.hikari.minimum-idle=1"})
 @AutoConfigureMockMvc
 class NotificationConcurrencyTest {
+
+	// 동시 작업을 기다리는 최대 시간. 넘으면 멈춘 것으로 보고 실패시킨다
+	private static final long TIMEOUT_SECONDS = 10;
 
 	@Autowired
 	UserRepository userRepository;
@@ -65,22 +72,24 @@ class NotificationConcurrencyTest {
 
 			TransactionTemplate tx = new TransactionTemplate(transactionManager);
 			CountDownLatch bothLoaded = new CountDownLatch(2);
-			Runnable disable = () -> tx.executeWithoutResult(status -> {
-				UserNotificationSetting setting = settingRepository.findByUserId(user.getId()).orElseThrow();
-				awaitBoth(bothLoaded);
-				setting.change(false, null);
-			});
-			Runnable moveTime = () -> tx.executeWithoutResult(status -> {
-				UserNotificationSetting setting = settingRepository.findByUserId(user.getId()).orElseThrow();
-				awaitBoth(bothLoaded);
-				setting.change(null, LocalTime.of(21, 30));
-			});
-			Thread a = new Thread(disable);
-			Thread b = new Thread(moveTime);
-			a.start();
-			b.start();
-			a.join();
-			b.join();
+			ExecutorService executor = Executors.newFixedThreadPool(2);
+			try {
+				Future<?> disable = executor.submit(() -> tx.executeWithoutResult(status -> {
+					UserNotificationSetting setting = settingRepository.findByUserId(user.getId()).orElseThrow();
+					awaitBoth(bothLoaded);
+					setting.change(false, null);
+				}));
+				Future<?> moveTime = executor.submit(() -> tx.executeWithoutResult(status -> {
+					UserNotificationSetting setting = settingRepository.findByUserId(user.getId()).orElseThrow();
+					awaitBoth(bothLoaded);
+					setting.change(null, LocalTime.of(21, 30));
+				}));
+				// 한 작업이 예외로 죽으면 다른 작업은 래치에서 제한 시간까지만 기다리고, 예외는 여기로 전달된다
+				disable.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+				moveTime.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			} finally {
+				executor.shutdownNow();
+			}
 
 			// 둘 다 같은 옛 값을 읽은 뒤 서로 다른 항목을 바꿨다. 전체 컬럼 UPDATE였다면 늦게 커밋한 쪽이 상대 항목을 옛 값으로 되돌린다
 			UserNotificationSetting result = settingRepository.findByUserId(user.getId()).orElseThrow();
@@ -94,9 +103,13 @@ class NotificationConcurrencyTest {
 	private static void awaitBoth(CountDownLatch latch) {
 		latch.countDown();
 		try {
-			latch.await();
+			// 상대 작업이 먼저 죽어서 래치가 영영 안 풀려도 제한 시간 뒤에는 실패로 끝난다
+			if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("상대 작업이 제한 시간 안에 읽기를 끝내지 못했습니다.");
+			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
+			throw new IllegalStateException("대기 중 중단되었습니다.", e);
 		}
 	}
 

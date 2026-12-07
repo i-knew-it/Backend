@@ -27,12 +27,7 @@ public interface UserFcmTokenRepository extends JpaRepository<UserFcmToken, Stri
 	int upsert(@Param("id") String id, @Param("userId") String userId, @Param("token") String token,
 		@Param("deviceInfo") String deviceInfo);
 
-	@Transactional
-	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("delete from UserFcmToken t where t.token in :tokens")
-	int deleteByTokens(@Param("tokens") Collection<String> tokens);
-
-	// 초과분 정리용. 소유자 조건이 없으면 정리하는 사이 다른 계정으로 옮겨간 토큰까지 지운다
+	// 초과분 정리와 만료 토큰 삭제용. 소유자 조건이 없으면 그사이 다른 계정으로 옮겨간 토큰까지 지운다
 	@Transactional
 	@Modifying(flushAutomatically = true, clearAutomatically = true)
 	@Query("delete from UserFcmToken t where t.userId = :userId and t.token in :tokens")

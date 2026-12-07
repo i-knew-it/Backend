@@ -56,6 +56,10 @@ public class NotificationScheduler {
 			List<NotificationTarget> targets = settingRepository.findDue(now, windowSeconds, cursor, pageSize);
 			for (NotificationTarget target : targets) {
 				try {
+					// 대상 조회는 스냅샷이라 앞 사용자들의 발송이 걸린 사이 답변하거나 알림을 껐을 수 있다. 보내기 직전에 다시 확인한다
+					if (!settingRepository.isStillDue(target.getUserId(), now, windowSeconds)) {
+						continue;
+					}
 					if (dispatcher.dispatch(target.getUserId(), target.getTimezone(), now) == Result.SENT) {
 						sent++;
 					}
