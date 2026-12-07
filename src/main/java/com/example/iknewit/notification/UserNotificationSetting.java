@@ -7,6 +7,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -42,5 +43,15 @@ public class UserNotificationSetting extends BaseTimeEntity {
 		this.userId = userId;
 		this.notifyAt = notifyAt;
 		this.enabled = enabled;
+	}
+
+	// 값이 있는 항목만 바꾼다. 알림 시각은 분 단위로 다룬다(초는 버린다)
+	public void change(Boolean enabled, LocalTime notifyAt) {
+		if (enabled != null) {
+			this.enabled = enabled;
+		}
+		if (notifyAt != null) {
+			this.notifyAt = notifyAt.truncatedTo(ChronoUnit.MINUTES);
+		}
 	}
 }
