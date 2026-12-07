@@ -3,7 +3,11 @@ package com.example.iknewit.notification;
 import com.example.iknewit.notification.NotificationDispatcher.Result;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,6 +26,15 @@ public class NotificationScheduler {
 	private final NotificationDispatcher dispatcher;
 	private final PushSender pushSender;
 	private final NotificationSchedulerProperties properties;
+	// 알림 순회 전용 스레드. 공용 스케줄러 스레드(1개)에서 돌리면 FCM 호출이 걸리는 동안 피드백·노트 복구와 이탈 자동 완료가
+	// 모두 밀린다. 스프링 빈으로 등록하지 않는다(Executor 빈이 있으면 Boot가 기본 작업 실행기를 만들지 않아 @Async가 이 풀을 쓰게 된다)
+	private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "notification-dispatch");
+		thread.setDaemon(true);
+		return thread;
+	});
+	// 이전 순회가 끝나지 않았으면 이번 주기는 건너뛴다(겹쳐 돌면 같은 대상을 중복 처리한다)
+	private final AtomicBoolean running = new AtomicBoolean(false);
 
 	public NotificationScheduler(UserNotificationSettingRepository settingRepository,
 		NotificationDispatcher dispatcher, PushSender pushSender, NotificationSchedulerProperties properties) {
@@ -35,7 +48,28 @@ public class NotificationScheduler {
 	@Scheduled(fixedDelayString = "${notification.scheduler.interval:PT1M}",
 		initialDelayString = "${notification.scheduler.interval:PT1M}")
 	public void sendDueNotifications() {
-		run(Instant::now);
+		if (!running.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			executor.execute(() -> {
+				try {
+					run(Instant::now);
+				} catch (RuntimeException e) {
+					log.error("알림 순회에 실패했습니다: error={}", e.getClass().getSimpleName());
+				} finally {
+					running.set(false);
+				}
+			});
+		} catch (RuntimeException e) {
+			// 종료 중 등으로 제출하지 못하면 다음 주기에 다시 시도할 수 있게 표시를 푼다
+			running.set(false);
+		}
+	}
+
+	@PreDestroy
+	void shutdown() {
+		executor.shutdownNow();
 	}
 
 	/**

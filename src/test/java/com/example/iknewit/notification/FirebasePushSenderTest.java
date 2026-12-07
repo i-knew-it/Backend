@@ -2,6 +2,7 @@ package com.example.iknewit.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -144,23 +145,24 @@ class FirebasePushSenderTest {
 		PushMessage message = new PushMessage("제목", "본문", Map.of());
 
 		FirebaseMessagingException timeout = exception(null, ErrorCode.DEADLINE_EXCEEDED);
-		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(timeout);
+		doThrow(timeout).when(messaging).sendEachForMulticast(any(MulticastMessage.class));
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allUncertain(2));
 
+		// 같은 mock을 다시 스텁하므로 when(...) 대신 doThrow를 쓴다(이전 스텁이 스텁 설정 중에 던져지지 않게)
 		// HTTP 503 응답이 있으면 처리 여부를 알 수 없다
 		FirebaseMessagingException unavailable503 = exception(MessagingErrorCode.UNAVAILABLE, ErrorCode.UNAVAILABLE,
 			true);
-		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(unavailable503);
+		doThrow(unavailable503).when(messaging).sendEachForMulticast(any(MulticastMessage.class));
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allUncertain(2));
 
 		// HTTP 응답이 없는 UNAVAILABLE(DNS·경로 오류)은 요청이 나가기 전에 실패한 것이라 확정 실패다
 		FirebaseMessagingException dns = exception(null, ErrorCode.UNAVAILABLE);
-		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(dns);
+		doThrow(dns).when(messaging).sendEachForMulticast(any(MulticastMessage.class));
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allFailed(2));
 
 		FirebaseMessagingException auth = exception(MessagingErrorCode.THIRD_PARTY_AUTH_ERROR,
 			ErrorCode.UNAUTHENTICATED);
-		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(auth);
+		doThrow(auth).when(messaging).sendEachForMulticast(any(MulticastMessage.class));
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allFailed(2));
 	}
 

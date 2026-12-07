@@ -40,7 +40,9 @@ public class NotificationDispatcher {
 		/** 한 건도 보내지 못해 선점을 풀었다. 알림 시각 구간 안에서 다음 주기에 다시 시도한다 */
 		RETRY_LATER,
 		/** 한 건도 확실히 보내지 못했지만 FCM이 이미 처리했을 수 있어(응답 대기 중 끊김 등) 선점을 유지했다. 다시 시도하지 않는다 */
-		UNCERTAIN
+		UNCERTAIN,
+		/** 한 건도 확실히 보내지 못해 선점을 풀려 했지만 풀지 못했다. 선점이 남아 그날은 다시 시도하지 않는다(중복보다 안전한 쪽) */
+		RELEASE_FAILED
 	}
 
 	private final QuestionService questionService;
@@ -90,8 +92,7 @@ public class NotificationDispatcher {
 			}
 			// 한 기기에도 못 보냈다(FCM 일시 장애 또는 토큰이 모두 만료되어 지워짐). 확실히 보내지 못했으니 선점을 풀어 다음
 			// 주기에 다시 시도한다. 토큰이 모두 지워진 경우는 알림 대상 조회가 토큰 없는 사용자를 빼므로 반복되지 않는다
-			releaseQuietly(userId, sentDate);
-			return Result.RETRY_LATER;
+			return releaseQuietly(userId, sentDate) ? Result.RETRY_LATER : Result.RELEASE_FAILED;
 		}
 		return Result.SENT;
 	}
@@ -105,12 +106,15 @@ public class NotificationDispatcher {
 	}
 
 	// 선점을 풀다 실패해도 호출한 쪽의 흐름을 막지 않는다. 풀지 못하면 그날은 보낸 것으로 남아 다시 보내지 않는 쪽(안전한 쪽)이다
-	private void releaseQuietly(String userId, LocalDate sentDate) {
+	// 풀었으면 true, 풀지 못했으면 false를 돌려준다(확정 실패 경로만 이 값으로 결과를 나눈다)
+	private boolean releaseQuietly(String userId, LocalDate sentDate) {
 		try {
 			logRepository.release(userId, sentDate);
+			return true;
 		} catch (RuntimeException e) {
 			log.error("알림 발송 선점을 풀지 못했습니다: userId={}, date={}, error={}", userId, sentDate,
 				e.getClass().getSimpleName());
+			return false;
 		}
 	}
 }

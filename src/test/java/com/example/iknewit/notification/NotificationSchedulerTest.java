@@ -81,6 +81,10 @@ class NotificationSchedulerTest {
 	NotificationLogRepository logRepository;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
+	@Autowired
+	com.example.iknewit.question.QuestionService questionService;
+	@Autowired
+	FcmService fcmService;
 	@MockitoBean
 	PushSender pushSender;
 
@@ -349,6 +353,35 @@ class NotificationSchedulerTest {
 		assertThat(sent).isEqualTo(1);
 		assertThat(sentTokenLists()).containsExactly(answeredOtherDate.tokens());
 	}
+	@Test
+	void 같은_사용자와_날짜로_dispatch를_두_번_부르면_두_번째는_선점_실패로_보내지_않는다() {
+		saveQuestion("질문");
+		Fixture user = seoulUser();
+
+		// 대상 조회(findDue)를 거치지 않고 선점 단계(insertIfAbsent)만 직접 검증한다
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW)).isEqualTo(NotificationDispatcher.Result.SENT);
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW.plusSeconds(60)))
+			.isEqualTo(NotificationDispatcher.Result.ALREADY_CLAIMED);
+
+		verify(pushSender, times(1)).send(any(), any());
+		assertThat(jdbcTemplate.queryForObject("select count(*) from notification_logs where user_id = ?",
+			Integer.class, user.userId())).isEqualTo(1);
+	}
+
+	@Test
+	void 확정_실패_뒤_선점을_풀지_못하면_RELEASE_FAILED를_돌려주고_선점이_남는다() {
+		saveQuestion("질문");
+		Fixture user = seoulUser();
+		doReturn(PushResult.allFailed(1)).when(pushSender).send(any(), any());
+		NotificationLogRepository failingRelease = org.mockito.Mockito.mock(NotificationLogRepository.class);
+		when(failingRelease.insertIfAbsent(any(), any(), any(), any())).thenReturn(1);
+		when(failingRelease.release(any(), any())).thenThrow(new IllegalStateException("db"));
+		NotificationDispatcher broken = new NotificationDispatcher(questionService, failingRelease, fcmService);
+
+		assertThat(broken.dispatch(user.userId(), "Asia/Seoul", NOW))
+			.isEqualTo(NotificationDispatcher.Result.RELEASE_FAILED);
+	}
+
 	@Test
 	void 알림을_끈_사용자는_제외한다() {
 		saveQuestion("질문");
