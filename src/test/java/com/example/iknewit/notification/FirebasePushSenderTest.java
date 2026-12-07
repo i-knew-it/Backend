@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.example.iknewit.notification.PushSender.PushMessage;
 import com.example.iknewit.notification.PushSender.PushResult;
 import com.google.firebase.ErrorCode;
+import com.google.firebase.IncomingHttpResponse;
 import com.google.firebase.messaging.BatchResponse;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingException;
@@ -27,16 +28,28 @@ class FirebasePushSenderTest {
 		return response;
 	}
 
+	// HTTP 응답이 없는 예외(요청이 나가기 전의 네트워크 오류, 응답 대기 중 끊김)
 	private static FirebaseMessagingException exception(MessagingErrorCode code, ErrorCode errorCode) {
+		return exception(code, errorCode, false);
+	}
+
+	// withHttpResponse가 true면 서버가 HTTP 응답을 준 것이다(503 등)
+	private static FirebaseMessagingException exception(MessagingErrorCode code, ErrorCode errorCode,
+		boolean withHttpResponse) {
+		IncomingHttpResponse httpResponse = withHttpResponse ? mock(IncomingHttpResponse.class) : null;
 		FirebaseMessagingException exception = mock(FirebaseMessagingException.class);
 		when(exception.getMessagingErrorCode()).thenReturn(code);
 		when(exception.getErrorCode()).thenReturn(errorCode);
+		when(exception.getHttpResponse()).thenReturn(httpResponse);
 		return exception;
 	}
 
 	private static SendResponse failed(MessagingErrorCode code, ErrorCode errorCode) {
-		// thenReturn 인자 안에서 다른 mock에 stub을 걸면 Mockito가 거부하므로 먼저 만든다
-		FirebaseMessagingException exception = exception(code, errorCode);
+		return failed(exception(code, errorCode));
+	}
+
+	private static SendResponse failed(FirebaseMessagingException exception) {
+		// thenReturn 인자 안에서 다른 mock에 stub을 걸면 Mockito가 거부하므로 예외는 먼저 만들어 받는다
 		SendResponse response = mock(SendResponse.class);
 		when(response.isSuccessful()).thenReturn(false);
 		when(response.getException()).thenReturn(exception);
@@ -68,12 +81,15 @@ class FirebasePushSenderTest {
 
 	@Test
 	void 응답을_기다리다_끊긴_실패만_보냈는지_알_수_없는_것으로_센다() {
-		List<String> tokens = List.of("timeout", "unknown-io", "server-error", "dns", "quota", "auth", "invalid-arg",
-			"unregistered");
+		List<String> tokens = List.of("timeout", "unknown-io", "server-error", "http-503", "dns", "quota", "auth",
+			"invalid-arg", "unregistered");
 		BatchResponse response = batch(
 			failed(null, ErrorCode.DEADLINE_EXCEEDED),
 			failed(null, ErrorCode.UNKNOWN),
 			failed(MessagingErrorCode.INTERNAL, ErrorCode.INTERNAL),
+			// HTTP 503: 서버가 제때 처리하지 못했다고 답했을 뿐 처리 여부는 알 수 없다
+			failed(exception(MessagingErrorCode.UNAVAILABLE, ErrorCode.UNAVAILABLE, true)),
+			// DNS·경로 오류: HTTP 응답이 없고 요청이 나가기 전에 실패했다
 			failed(MessagingErrorCode.UNAVAILABLE, ErrorCode.UNAVAILABLE),
 			failed(MessagingErrorCode.QUOTA_EXCEEDED, ErrorCode.RESOURCE_EXHAUSTED),
 			failed(MessagingErrorCode.THIRD_PARTY_AUTH_ERROR, ErrorCode.UNAUTHENTICATED),
@@ -82,9 +98,10 @@ class FirebasePushSenderTest {
 
 		PushResult result = FirebasePushSender.toResult(tokens, response);
 
-		// 타임아웃·그 밖의 IO 오류·서버 오류(500)는 FCM이 이미 처리했을 수 있다. DNS 오류·할당량·인증·인자·미등록은 확정 실패다
-		assertThat(result.failureCount()).isEqualTo(8);
-		assertThat(result.uncertainCount()).isEqualTo(3);
+		// 타임아웃·그 밖의 IO 오류·서버 오류(500)·HTTP 503은 FCM이 이미 처리했을 수 있다. 요청이 나가기 전의 DNS 오류·할당량·
+		// 인증·인자·미등록은 확정 실패다
+		assertThat(result.failureCount()).isEqualTo(9);
+		assertThat(result.uncertainCount()).isEqualTo(4);
 	}
 
 	@Test
@@ -121,7 +138,7 @@ class FirebasePushSenderTest {
 	}
 
 	@Test
-	void FCM_호출이_응답_대기_중_끊기면_불명확_DNS나_인증_오류면_확정_실패로_돌려준다() throws Exception {
+	void FCM_호출이_응답_대기_중_끊기거나_503이면_불명확_요청_전_DNS나_인증_오류면_확정_실패로_돌려준다() throws Exception {
 		FirebaseMessaging messaging = mock(FirebaseMessaging.class);
 		FirebasePushSender sender = new FirebasePushSender(messaging);
 		PushMessage message = new PushMessage("제목", "본문", Map.of());
@@ -130,6 +147,13 @@ class FirebasePushSenderTest {
 		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(timeout);
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allUncertain(2));
 
+		// HTTP 503 응답이 있으면 처리 여부를 알 수 없다
+		FirebaseMessagingException unavailable503 = exception(MessagingErrorCode.UNAVAILABLE, ErrorCode.UNAVAILABLE,
+			true);
+		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(unavailable503);
+		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allUncertain(2));
+
+		// HTTP 응답이 없는 UNAVAILABLE(DNS·경로 오류)은 요청이 나가기 전에 실패한 것이라 확정 실패다
 		FirebaseMessagingException dns = exception(null, ErrorCode.UNAVAILABLE);
 		when(messaging.sendEachForMulticast(any(MulticastMessage.class))).thenThrow(dns);
 		assertThat(sender.send(List.of("a", "b"), message)).isEqualTo(PushResult.allFailed(2));

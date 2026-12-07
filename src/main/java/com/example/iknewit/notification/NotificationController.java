@@ -48,8 +48,9 @@ public class NotificationController {
 
 	@Operation(summary = "알림 설정 변경",
 		description = "값을 보낸 항목만 바꿉니다(enabled, notifyAt). notifyAt은 'HH:mm' 형식의 사용자 타임존 기준 시각이고 초는 "
-			+ "버립니다. 타임존은 사용자 설정에서 바꿉니다. 알림은 설정한 시각부터 30분 안에 하루 한 번 보내며, 오늘 이미 "
-			+ "보냈다면 시각을 바꿔도 내일부터 적용됩니다.")
+			+ "버립니다. 타임존은 사용자 설정에서 바꿉니다. 알림은 설정한 시각부터 30분 안이면 발송 대상이 되어 하루 한 번 "
+			+ "보냅니다. 30분은 발송 대상을 고르는 조건이지 도착 시한이 아니라서 실제 도착 시각은 서버 주기와 FCM·기기 상태에 "
+			+ "따라 늦어질 수 있고 보장되지 않습니다. 오늘 이미 보냈다면 시각을 바꿔도 내일부터 적용됩니다.")
 	@ApiResponse(responseCode = "200", description = "변경 후 설정")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(잘못된 시각 형식)")
 	@ApiResponse(responseCode = "403", description = "ONBOARDING_REQUIRED(온보딩 미완료)")
