@@ -383,6 +383,26 @@ class NotificationSchedulerTest {
 	}
 
 	@Test
+	void PostgreSQL이_모르는_시간대의_사용자는_대상에서_빠지고_다른_사용자의_조회를_막지_않는다() {
+		saveQuestion("질문");
+		// Java(ZoneId)는 알지만 PostgreSQL은 모르는 시간대(온보딩 검증은 Java 목록 기준이라 저장될 수 있다). 사용하는 DB가
+		// 아는 이름이면 이 시나리오가 성립하지 않으므로 DB에 없는 후보를 골라 쓰고, 모두 알면 건너뛴다
+		String unknown = java.util.stream.Stream.of("Asia/Calcutta", "Asia/Saigon", "US/Pacific", "Europe/Kiev")
+			.filter(zone -> jdbcTemplate.queryForObject("select count(*) from pg_timezone_names where name = ?",
+				Integer.class, zone) == 0)
+			.findFirst().orElse(null);
+		org.junit.jupiter.api.Assumptions.assumeTrue(unknown != null, "후보 시간대를 모두 아는 DB");
+		Fixture unknownZone = fixture(unknown, LocalTime.of(0, 0), true, true, 1);
+		Fixture normal = seoulUser();
+
+		int sent = scheduler.run(NOW);
+
+		assertThat(sent).isEqualTo(1);
+		assertThat(sentTokenLists()).containsExactly(normal.tokens());
+		assertThat(logRepository.existsByUserIdAndSentDate(unknownZone.userId(), SEOUL_DATE)).isFalse();
+	}
+
+	@Test
 	void 알림을_끈_사용자는_제외한다() {
 		saveQuestion("질문");
 		fixture("Asia/Seoul", LocalTime.of(9, 0), false, true, 1);
