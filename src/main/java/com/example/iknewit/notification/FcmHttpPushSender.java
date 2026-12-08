@@ -11,6 +11,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +41,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class FcmHttpPushSender implements PushSender {
 
 	private static final Logger log = LoggerFactory.getLogger(FcmHttpPushSender.class);
+
+	// Retry-After를 따르는 최대 시간(알림 시각 윈도우보다 길게 기다릴 이유가 없고, 잘못된 큰 값이 알림을 막지 않게 한다)
+	private static final Duration MAX_RETRY_AFTER = Duration.ofHours(1);
 
 	/** 한 토큰의 발송 결과 */
 	enum Outcome {
@@ -97,11 +104,17 @@ public class FcmHttpPushSender implements PushSender {
 		int success = 0;
 		int failure = 0;
 		int uncertain = 0;
+		Instant retryAfter = null;
 		List<String> invalid = new ArrayList<>();
 		for (int i = 0; i < tokens.size(); i++) {
 			Outcome outcome;
 			try {
-				outcome = sendOne(accessToken, tokens.get(i), message);
+				Attempt attempt = sendOne(accessToken, tokens.get(i), message);
+				outcome = attempt.outcome();
+				// 토큰마다 다른 값을 주면 가장 늦은 시각을 따른다(그 전에 다시 보내면 어느 한쪽은 또 429다)
+				if (attempt.retryAfter() != null && (retryAfter == null || attempt.retryAfter().isAfter(retryAfter))) {
+					retryAfter = attempt.retryAfter();
+				}
 			} catch (InterruptedException e) {
 				// 중단되면 이 토큰은 보냈는지 알 수 없고 나머지는 아직 보내지 않았다
 				Thread.currentThread().interrupt();
@@ -122,7 +135,7 @@ public class FcmHttpPushSender implements PushSender {
 				}
 			}
 		}
-		return new PushResult(success, failure, invalid, uncertain);
+		return new PushResult(success, failure, invalid, uncertain, retryAfter);
 	}
 
 	private String accessToken() throws IOException {
@@ -134,7 +147,14 @@ public class FcmHttpPushSender implements PushSender {
 		return token.getTokenValue();
 	}
 
-	private Outcome sendOne(String accessToken, String token, PushMessage message) throws InterruptedException {
+	/** 한 토큰의 결과와, 429일 때 FCM이 알려 준 재시도 가능 시각(없으면 null) */
+	private record Attempt(Outcome outcome, Instant retryAfter) {
+		static Attempt of(Outcome outcome) {
+			return new Attempt(outcome, null);
+		}
+	}
+
+	private Attempt sendOne(String accessToken, String token, PushMessage message) throws InterruptedException {
 		Map<String, Object> fcmMessage = new LinkedHashMap<>();
 		fcmMessage.put("token", token);
 		fcmMessage.put("notification", Map.of("title", message.title(), "body", message.body()));
@@ -158,29 +178,60 @@ public class FcmHttpPushSender implements PushSender {
 			if (outcome != Outcome.SUCCESS && outcome != Outcome.INVALID_TOKEN) {
 				log.warn("FCM 발송이 실패했습니다: status={}, outcome={}", response.statusCode(), outcome);
 			}
-			return outcome;
+			// 429(할당량 초과)는 FCM이 받지 않은 확정 실패라 선점은 풀리지만, 알려 준 시각 전에는 다시 보내지 않게 시각을 남긴다
+			Instant retryAfter = response.statusCode() == 429
+				? parseRetryAfter(response.headers().firstValue("Retry-After").orElse(null), Instant.now())
+				: null;
+			return new Attempt(outcome, retryAfter);
 		} catch (TimeoutException e) {
 			// 요청은 나갔고 응답이 끝나지 않았다: FCM이 이미 처리했을 수 있다
 			future.cancel(true);
 			log.warn("FCM 응답이 제한 시간 안에 끝나지 않았습니다: outcome={}", Outcome.UNCERTAIN);
-			return Outcome.UNCERTAIN;
+			return Attempt.of(Outcome.UNCERTAIN);
 		} catch (ExecutionException e) {
 			if (e.getCause() instanceof IOException io) {
 				Outcome outcome = classify(io);
 				log.warn("FCM 호출이 실패했습니다: {}, outcome={}", io.getClass().getSimpleName(), outcome);
-				return outcome;
+				return Attempt.of(outcome);
 			}
 			// 원인을 알 수 없는 예외는 보냈는지 알 수 없는 것으로 본다(중복 발송보다 안전한 쪽)
 			log.warn("FCM 호출이 실패했습니다: {}", e.getCause() == null ? "unknown" : e.getCause().getClass().getSimpleName());
-			return Outcome.UNCERTAIN;
+			return Attempt.of(Outcome.UNCERTAIN);
 		} catch (InterruptedException e) {
 			future.cancel(true);
 			throw e;
 		} catch (RuntimeException e) {
 			future.cancel(true);
 			log.warn("FCM 호출이 실패했습니다: {}", e.getClass().getSimpleName());
-			return Outcome.UNCERTAIN;
+			return Attempt.of(Outcome.UNCERTAIN);
 		}
+	}
+
+	/**
+	 * `Retry-After` 헤더(초 단위 또는 HTTP 날짜)를 "이 시각 전에는 다시 보내지 않는" 시각으로 바꾼다. 없거나 해석할 수 없거나
+	 * 이미 지난 값이면 null이다(기다릴 이유가 없으므로 평소처럼 다음 주기에 다시 시도). 값이 터무니없이 커도 한 시간으로 자른다.
+	 */
+	static Instant parseRetryAfter(String header, Instant now) {
+		if (header == null || header.isBlank()) {
+			return null;
+		}
+		String value = header.trim();
+		Instant until;
+		if (value.matches("\\d+")) {
+			// 자릿수가 많아 long을 넘는 값도 상한으로 처리한다
+			long seconds = value.length() > 9 ? MAX_RETRY_AFTER.toSeconds() : Long.parseLong(value);
+			until = now.plusSeconds(Math.min(seconds, MAX_RETRY_AFTER.toSeconds()));
+		} else {
+			try {
+				until = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+			} catch (DateTimeParseException e) {
+				return null;
+			}
+			if (until.isAfter(now.plus(MAX_RETRY_AFTER))) {
+				until = now.plus(MAX_RETRY_AFTER);
+			}
+		}
+		return until.isAfter(now) ? until : null;
 	}
 
 	/**

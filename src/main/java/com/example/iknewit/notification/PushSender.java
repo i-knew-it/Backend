@@ -1,5 +1,6 @@
 package com.example.iknewit.notification;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -27,11 +28,17 @@ public interface PushSender {
 	 * 발송 결과. failureCount는 invalidTokens를 포함한 모든 실패 수이고, invalidTokens는 더 이상 쓸 수 없는 토큰
 	 * (만료·등록 해제·형식 오류)이라 지워야 하는 것들이다. uncertainCount는 실패 중 FCM이 이미 처리했을 수도 있어 보냈는지
 	 * 알 수 없는 수다(응답을 기다리다 끊긴 경우 등). 확정 실패와 달리 이 경우에 같은 알림을 다시 보내면 중복될 수 있다.
+	 * retryAfter는 FCM이 429(할당량 초과)와 함께 알려 준 "이 시각 전에는 다시 보내지 말라"는 시각이고, 없으면 null이다.
 	 */
-	record PushResult(int successCount, int failureCount, List<String> invalidTokens, int uncertainCount) {
+	record PushResult(int successCount, int failureCount, List<String> invalidTokens, int uncertainCount,
+		Instant retryAfter) {
+
+		public PushResult(int successCount, int failureCount, List<String> invalidTokens, int uncertainCount) {
+			this(successCount, failureCount, invalidTokens, uncertainCount, null);
+		}
 
 		public PushResult(int successCount, int failureCount, List<String> invalidTokens) {
-			this(successCount, failureCount, invalidTokens, 0);
+			this(successCount, failureCount, invalidTokens, 0, null);
 		}
 
 		/** 전부 확실히 보내지 못했다(FCM이 받지 않았다). 다시 시도해도 중복되지 않는다 */

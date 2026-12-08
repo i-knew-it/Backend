@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -42,12 +43,17 @@ public class NotificationDispatcher {
 		/** 한 건도 확실히 보내지 못했지만 FCM이 이미 처리했을 수 있어(응답 대기 중 끊김 등) 선점을 유지했다. 다시 시도하지 않는다 */
 		UNCERTAIN,
 		/** 한 건도 확실히 보내지 못해 선점을 풀려 했지만 풀지 못했다. 선점이 남아 그날은 다시 시도하지 않는다(중복보다 안전한 쪽) */
-		RELEASE_FAILED
+		RELEASE_FAILED,
+		/** FCM이 429와 함께 알려 준 재시도 가능 시각(Retry-After) 전이라 보내지 않고 건너뛰었다. 선점·이력은 없고 그 시각 뒤 주기에 다시 시도한다 */
+		DEFERRED
 	}
 
 	private final QuestionService questionService;
 	private final NotificationLogRepository logRepository;
 	private final FcmService fcmService;
+	// FCM이 429로 "이 시각 전에는 다시 보내지 말라"고 한 사용자(userId → 시각). 서버 메모리 기준이라 재시작하면 비워지고, 그
+	// 경우 다음 주기에 평소처럼 다시 시도할 뿐이다(중복 발송 방지는 이 값이 아니라 notification_logs 선점이 맡는다)
+	private final Map<String, Instant> retryNotBefore = new ConcurrentHashMap<>();
 
 	public NotificationDispatcher(QuestionService questionService, NotificationLogRepository logRepository,
 		FcmService fcmService) {
@@ -57,6 +63,15 @@ public class NotificationDispatcher {
 	}
 
 	public Result dispatch(String userId, String timezone, Instant now) {
+		// FCM이 알려 준 재시도 가능 시각 전이면 질문 확보·선점·발송 모두 하지 않는다(429를 또 맞지 않게)
+		Instant notBefore = retryNotBefore.get(userId);
+		if (notBefore != null) {
+			if (now.isBefore(notBefore)) {
+				return Result.DEFERRED;
+			}
+			retryNotBefore.remove(userId, notBefore);
+		}
+
 		// 발송일은 사용자 타임존 기준 날짜(알림 대상 조회와 같은 기준 시각에서 계산한다)
 		LocalDate sentDate = now.atZone(ZoneId.of(timezone)).toLocalDate();
 
@@ -92,9 +107,22 @@ public class NotificationDispatcher {
 			}
 			// 한 기기에도 못 보냈다(FCM 일시 장애 또는 토큰이 모두 만료되어 지워짐). 확실히 보내지 못했으니 선점을 풀어 다음
 			// 주기에 다시 시도한다. 토큰이 모두 지워진 경우는 알림 대상 조회가 토큰 없는 사용자를 빼므로 반복되지 않는다
-			return releaseQuietly(userId, sentDate) ? Result.RETRY_LATER : Result.RELEASE_FAILED;
+			if (!releaseQuietly(userId, sentDate)) {
+				return Result.RELEASE_FAILED;
+			}
+			rememberRetryAfter(userId, outcome.retryAfter(), now);
+			return Result.RETRY_LATER;
 		}
 		return Result.SENT;
+	}
+
+	// 선점을 푼 뒤에만 기록한다(풀지 못했으면 선점이 남아 어차피 다시 보내지 않는다). 지난 항목은 이때 함께 지운다
+	private void rememberRetryAfter(String userId, Instant retryAfter, Instant now) {
+		if (retryAfter == null || !retryAfter.isAfter(now)) {
+			return;
+		}
+		retryNotBefore.values().removeIf(until -> !until.isAfter(now));
+		retryNotBefore.put(userId, retryAfter);
 	}
 
 	static String bodyOf(String questionContent) {

@@ -18,6 +18,7 @@ import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -49,9 +50,13 @@ class FcmHttpPushSenderTest {
 		}
 	}
 
-	private record Reply(int status, String body, long delayMillis) {
+	private record Reply(int status, String body, long delayMillis, String retryAfter) {
 		Reply(int status, String body) {
-			this(status, body, 0);
+			this(status, body, 0, null);
+		}
+
+		Reply(int status, String body, long delayMillis) {
+			this(status, body, delayMillis, null);
 		}
 	}
 
@@ -74,6 +79,9 @@ class FcmHttpPushSenderTest {
 			}
 			byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
 			exchange.getResponseHeaders().add("Content-Type", "application/json");
+			if (reply.retryAfter() != null) {
+				exchange.getResponseHeaders().add("Retry-After", reply.retryAfter());
+			}
 			exchange.sendResponseHeaders(reply.status(), bytes.length == 0 ? -1 : bytes.length);
 			if (bytes.length > 0) {
 				exchange.getResponseBody().write(bytes);
@@ -146,6 +154,67 @@ class FcmHttpPushSenderTest {
 		// 인증·할당량은 확정 실패라 불명확이 아니다. 503만 불명확이다
 		assertThat(result.uncertainCount()).isEqualTo(1);
 		assertThat(requests.get()).isEqualTo(6);
+	}
+
+	@Test
+	void 할당량_초과_429의_Retry_After를_재시도_가능_시각으로_돌려주고_확정_실패로_센다() throws Exception {
+		URI base = startServer(token -> new Reply(429, "{\"error\":{\"code\":429}}", 0, "120"));
+
+		Instant before = Instant.now();
+		PushResult result = sender(base, Duration.ofSeconds(5)).send(List.of("t1"), MESSAGE);
+		Instant after = Instant.now();
+
+		// 429는 확정 실패(선점을 풀 수 있다)이고, 알려 준 120초 뒤가 재시도 가능 시각이다
+		assertThat(result.failureCount()).isEqualTo(1);
+		assertThat(result.uncertainCount()).isZero();
+		assertThat(result.retryAfter()).isBetween(before.plusSeconds(120), after.plusSeconds(120));
+		assertThat(requests.get()).isEqualTo(1);
+	}
+
+	@Test
+	void 토큰마다_Retry_After가_다르면_가장_늦은_시각을_따른다() throws Exception {
+		URI base = startServer(token -> new Reply(429, "{}", 0, token.equals("a") ? "30" : "300"));
+
+		Instant before = Instant.now();
+		PushResult result = sender(base, Duration.ofSeconds(5)).send(List.of("a", "b"), MESSAGE);
+
+		assertThat(result.retryAfter()).isAfterOrEqualTo(before.plusSeconds(300));
+	}
+
+	@Test
+	void 상태가_429가_아니거나_Retry_After가_없으면_재시도_시각을_남기지_않는다() throws Exception {
+		URI base = startServer(token -> switch (token) {
+			case "noHeader" -> new Reply(429, "{}");
+			case "unavailable" -> new Reply(503, "{}", 0, "60");
+			default -> new Reply(200, "{}", 0, "60");
+		});
+
+		assertThat(sender(base, Duration.ofSeconds(5)).send(List.of("noHeader"), MESSAGE).retryAfter()).isNull();
+		// 503·200에 붙은 Retry-After는 쓰지 않는다(503은 불명확으로 선점을 유지하고, 성공은 다시 보내지 않는다)
+		assertThat(sender(base, Duration.ofSeconds(5)).send(List.of("unavailable"), MESSAGE).retryAfter()).isNull();
+		assertThat(sender(base, Duration.ofSeconds(5)).send(List.of("ok"), MESSAGE).retryAfter()).isNull();
+	}
+
+	@Test
+	void Retry_After_헤더_해석_규칙() {
+		Instant now = Instant.parse("2030-01-01T00:00:00Z");
+
+		assertThat(FcmHttpPushSender.parseRetryAfter("90", now)).isEqualTo(now.plusSeconds(90));
+		assertThat(FcmHttpPushSender.parseRetryAfter(" 90 ", now)).isEqualTo(now.plusSeconds(90));
+		// HTTP 날짜 형식
+		assertThat(FcmHttpPushSender.parseRetryAfter("Tue, 01 Jan 2030 00:05:00 GMT", now))
+			.isEqualTo(now.plusSeconds(300));
+		// 너무 큰 값은 한 시간으로 자른다(자릿수가 long을 넘어도)
+		assertThat(FcmHttpPushSender.parseRetryAfter("999999", now)).isEqualTo(now.plusSeconds(3600));
+		assertThat(FcmHttpPushSender.parseRetryAfter("99999999999999999999", now)).isEqualTo(now.plusSeconds(3600));
+		assertThat(FcmHttpPushSender.parseRetryAfter("Wed, 01 Jan 2031 00:00:00 GMT", now)).isEqualTo(now.plusSeconds(3600));
+		// 없음·빈 값·해석 불가·0초·음수·이미 지난 날짜는 기다릴 이유가 없다
+		assertThat(FcmHttpPushSender.parseRetryAfter(null, now)).isNull();
+		assertThat(FcmHttpPushSender.parseRetryAfter("  ", now)).isNull();
+		assertThat(FcmHttpPushSender.parseRetryAfter("soon", now)).isNull();
+		assertThat(FcmHttpPushSender.parseRetryAfter("0", now)).isNull();
+		assertThat(FcmHttpPushSender.parseRetryAfter("-5", now)).isNull();
+		assertThat(FcmHttpPushSender.parseRetryAfter("Mon, 31 Dec 2029 23:00:00 GMT", now)).isNull();
 	}
 
 	@Test

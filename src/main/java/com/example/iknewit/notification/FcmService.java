@@ -2,6 +2,7 @@ package com.example.iknewit.notification;
 
 import com.example.iknewit.notification.PushSender.PushMessage;
 import com.example.iknewit.notification.PushSender.PushResult;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -33,10 +34,15 @@ public class FcmService {
 	 * 발송 결과. tokenCount가 0이면 보낼 기기가 없었던 것이고, removedTokenCount는 만료·미등록으로 지운 토큰 수다.
 	 */
 	public record SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount,
-		int uncertainCount) {
+		int uncertainCount, Instant retryAfter) {
+
+		public SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount,
+			int uncertainCount) {
+			this(tokenCount, successCount, failureCount, removedTokenCount, uncertainCount, null);
+		}
 
 		public SendOutcome(int tokenCount, int successCount, int failureCount, int removedTokenCount) {
-			this(tokenCount, successCount, failureCount, removedTokenCount, 0);
+			this(tokenCount, successCount, failureCount, removedTokenCount, 0, null);
 		}
 	}
 
@@ -56,7 +62,7 @@ public class FcmService {
 		log.info("FCM 발송: 토큰 {}개, 성공 {}건, 실패 {}건(보냈는지 알 수 없음 {}건), 삭제한 토큰 {}개", tokens.size(),
 			result.successCount(), result.failureCount(), result.uncertainCount(), removed);
 		return new SendOutcome(tokens.size(), result.successCount(), result.failureCount(), removed,
-			result.uncertainCount());
+			result.uncertainCount(), result.retryAfter());
 	}
 
 	/**

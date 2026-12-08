@@ -389,6 +389,48 @@ class NotificationSchedulerTest {
 	}
 
 	@Test
+	void 할당량_초과_429의_재시도_시각_전에는_보내지_않고_그_뒤에는_다시_보낸다() {
+		saveQuestion("질문");
+		Fixture user = seoulUser();
+		Instant retryAt = NOW.plusSeconds(120);
+		// 첫 호출은 429(Retry-After 120초), 이후는 성공
+		doReturn(new PushResult(0, 1, List.of(), 0, retryAt)).doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		// 확정 실패라 선점은 풀린다(재시도 가능)
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW)).isEqualTo(NotificationDispatcher.Result.RETRY_LATER);
+		assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), SEOUL_DATE)).isFalse();
+
+		// 알려 준 시각 전에는 FCM을 부르지도, 선점하지도 않는다
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW.plusSeconds(60)))
+			.isEqualTo(NotificationDispatcher.Result.DEFERRED);
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", retryAt.minusMillis(1)))
+			.isEqualTo(NotificationDispatcher.Result.DEFERRED);
+		verify(pushSender, times(1)).send(any(), any());
+		assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), SEOUL_DATE)).isFalse();
+
+		// 그 시각이 되면 다시 보낸다
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", retryAt)).isEqualTo(NotificationDispatcher.Result.SENT);
+		verify(pushSender, times(2)).send(any(), any());
+	}
+
+	@Test
+	void 재시도_시각이_없는_확정_실패는_다음_주기에_바로_다시_시도한다() {
+		saveQuestion("질문");
+		Fixture user = seoulUser();
+		doReturn(PushResult.allFailed(1)).doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW)).isEqualTo(NotificationDispatcher.Result.RETRY_LATER);
+		assertThat(dispatcher.dispatch(user.userId(), "Asia/Seoul", NOW.plusSeconds(60)))
+			.isEqualTo(NotificationDispatcher.Result.SENT);
+	}
+
+	@Test
 	void 종료가_시작되면_남은_사용자를_선점하지_않고_순회를_멈춘다() {
 		saveQuestion("질문");
 		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
