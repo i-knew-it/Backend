@@ -1,6 +1,7 @@
 package com.example.iknewit.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -185,6 +186,83 @@ class NotificationApiTest {
 	@Test
 	void 토큰_등록은_로그인이_필요하다() throws Exception {
 		mockMvc.perform(post("/notifications/fcm-token").contentType(MediaType.APPLICATION_JSON)
+			.content("{\"token\":\"tok\"}")).andExpect(status().isUnauthorized());
+	}
+
+	// ----- FCM 토큰 삭제 -----
+
+	private ResultActions deleteToken(User user, String json) throws Exception {
+		return mockMvc.perform(delete("/notifications/fcm-token")
+			.header(HttpHeaders.AUTHORIZATION, bearer(user))
+			.contentType(MediaType.APPLICATION_JSON).content(json));
+	}
+
+	@Test
+	void 본인_토큰을_삭제하면_그_토큰만_지워진다() throws Exception {
+		User user = saveUser();
+		String mine = "tok-" + UUID.randomUUID();
+		String other = "tok-" + UUID.randomUUID();
+		registerToken(user, mine, null).andExpect(status().isOk());
+		registerToken(user, other, null).andExpect(status().isOk());
+
+		deleteToken(user, "{\"token\":\"" + mine + "\"}").andExpect(status().isOk());
+
+		assertThat(tokensOf(user)).containsExactly(other);
+	}
+
+	@Test
+	void 토큰_앞뒤_공백은_지우고_삭제한다() throws Exception {
+		User user = saveUser();
+		String token = "tok-" + UUID.randomUUID();
+		registerToken(user, token, null).andExpect(status().isOk());
+
+		deleteToken(user, "{\"token\":\"  " + token + "  \"}").andExpect(status().isOk());
+
+		assertThat(tokensOf(user)).isEmpty();
+	}
+
+	@Test
+	void 없는_토큰을_삭제해도_에러_없이_성공하고_다른_토큰은_그대로다() throws Exception {
+		User user = saveUser();
+		String kept = "tok-" + UUID.randomUUID();
+		registerToken(user, kept, null).andExpect(status().isOk());
+
+		deleteToken(user, "{\"token\":\"nothing-" + UUID.randomUUID() + "\"}").andExpect(status().isOk());
+
+		assertThat(tokensOf(user)).containsExactly(kept);
+	}
+
+	@Test
+	void 다른_사용자_소유_토큰은_삭제되지_않고_성공으로_응답한다() throws Exception {
+		User owner = saveUser();
+		User stranger = saveUser();
+		String token = "tok-" + UUID.randomUUID();
+		registerToken(owner, token, null).andExpect(status().isOk());
+
+		// 응답은 없는 토큰을 지울 때와 같아서 남의 토큰이 있는지 알 수 없다
+		deleteToken(stranger, "{\"token\":\"" + token + "\"}").andExpect(status().isOk());
+
+		assertThat(tokensOf(owner)).containsExactly(token);
+	}
+
+	@Test
+	void 토큰이_없거나_비었거나_NUL이_있으면_삭제도_400이다() throws Exception {
+		User user = saveUser();
+		String kept = "tok-" + UUID.randomUUID();
+		registerToken(user, kept, null).andExpect(status().isOk());
+
+		deleteToken(user, "{}").andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+		deleteToken(user, "{\"token\":\"   \"}").andExpect(status().isBadRequest());
+		deleteToken(user, "{\"token\":\"ab\\u0000cd\"}").andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+
+		assertThat(tokensOf(user)).containsExactly(kept);
+	}
+
+	@Test
+	void 토큰_삭제는_로그인이_필요하다() throws Exception {
+		mockMvc.perform(delete("/notifications/fcm-token").contentType(MediaType.APPLICATION_JSON)
 			.content("{\"token\":\"tok\"}")).andExpect(status().isUnauthorized());
 	}
 
