@@ -72,6 +72,14 @@ public class NotificationScheduler {
 		executor.shutdownNow();
 	}
 
+	private boolean stopRequested() {
+		if (Thread.currentThread().isInterrupted()) {
+			log.warn("종료가 시작되어 알림 순회를 중단합니다.");
+			return true;
+		}
+		return false;
+	}
+
 	/**
 	 * 고정한 기준 시각의 알림 대상에게 보낸다. 시각을 받는 이유는 테스트에서 기준 시점을 고정하기 위해서다.
 	 */
@@ -96,8 +104,17 @@ public class NotificationScheduler {
 		// 다시 대상이 된다) 뒤의 사용자가 윈도우가 끝나도록 한 번도 시도되지 않는 일이 없다
 		String cursor = "";
 		while (true) {
+			if (stopRequested()) {
+				break;
+			}
 			List<NotificationTarget> targets = settingRepository.findDue(clock.get(), windowSeconds, cursor, pageSize);
 			for (NotificationTarget target : targets) {
+				// 종료가 시작되면(shutdownNow가 워커를 인터럽트한다) 새 선점을 하지 않는다. 계속하면 남은 사용자마다 선점한 뒤
+				// 발송이 즉시 중단되어 불명확으로 남고, 그 사용자들의 그날 알림이 사라진다. 이미 시작된 요청이 불명확하면 그
+				// 선점은 그대로 유지한다
+				if (stopRequested()) {
+					break;
+				}
 				try {
 					// 대상 조회는 스냅샷이라 앞 사용자들의 발송이 걸린 사이 답변하거나 알림을 껐을 수 있다. 보내기 직전에 현재
 					// 시각으로 다시 확인하고, 같은 시각을 질문 확보와 발송 날짜 계산에도 쓴다(날짜가 서로 어긋나지 않게)

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -373,13 +374,48 @@ class NotificationSchedulerTest {
 		saveQuestion("질문");
 		Fixture user = seoulUser();
 		doReturn(PushResult.allFailed(1)).when(pushSender).send(any(), any());
-		NotificationLogRepository failingRelease = org.mockito.Mockito.mock(NotificationLogRepository.class);
-		when(failingRelease.insertIfAbsent(any(), any(), any(), any())).thenReturn(1);
-		when(failingRelease.release(any(), any())).thenThrow(new IllegalStateException("db"));
+		// 선점 삽입은 실제 저장소가 하고, 이 사용자·날짜의 해제만 실패하게 한다(나머지 호출은 실제 저장소로 위임)
+		NotificationLogRepository failingRelease = org.mockito.Mockito.mock(NotificationLogRepository.class,
+			org.mockito.AdditionalAnswers.delegatesTo(logRepository));
+		doThrow(new IllegalStateException("db")).when(failingRelease).release(user.userId(), SEOUL_DATE);
 		NotificationDispatcher broken = new NotificationDispatcher(questionService, failingRelease, fcmService);
 
 		assertThat(broken.dispatch(user.userId(), "Asia/Seoul", NOW))
 			.isEqualTo(NotificationDispatcher.Result.RELEASE_FAILED);
+
+		verify(failingRelease).release(user.userId(), SEOUL_DATE);
+		// 해제하지 못했으니 선점 행이 그대로 남아 그날은 다시 시도하지 않는다
+		assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), SEOUL_DATE)).isTrue();
+	}
+
+	@Test
+	void 종료가_시작되면_남은_사용자를_선점하지_않고_순회를_멈춘다() {
+		saveQuestion("질문");
+		List<Fixture> users = new ArrayList<>(List.of(seoulUser(), seoulUser()));
+		users.sort(java.util.Comparator.comparing(Fixture::userId));
+		Fixture first = users.get(0);
+		Fixture second = users.get(1);
+		// 첫 사용자를 보내는 중에 종료가 시작된다(shutdownNow가 워커를 인터럽트한 것과 같은 상태)
+		doAnswer(invocation -> {
+			List<String> tokens = invocation.getArgument(0);
+			if (tokens.equals(first.tokens())) {
+				Thread.currentThread().interrupt();
+			}
+			return new PushResult(tokens.size(), 0, List.of());
+		}).when(pushSender).send(any(), any());
+
+		int sent;
+		try {
+			sent = scheduler.run(NOW);
+		} finally {
+			Thread.interrupted();
+		}
+
+		assertThat(sent).isEqualTo(1);
+		assertThat(logRepository.existsByUserIdAndSentDate(first.userId(), SEOUL_DATE)).isTrue();
+		// 계속하면 둘째 사용자를 선점한 뒤 발송이 즉시 중단되어 그날 알림이 사라진다
+		assertThat(logRepository.existsByUserIdAndSentDate(second.userId(), SEOUL_DATE)).isFalse();
+		verify(pushSender, times(1)).send(any(), any());
 	}
 
 	@Test
