@@ -205,7 +205,7 @@ class NotificationApiTest {
 		registerToken(user, mine, null).andExpect(status().isOk());
 		registerToken(user, other, null).andExpect(status().isOk());
 
-		deleteToken(user, "{\"token\":\"" + mine + "\"}").andExpect(status().isOk());
+		deleteToken(user, "{\"token\":\"" + mine + "\"}").andExpect(status().isNoContent());
 
 		assertThat(tokensOf(user)).containsExactly(other);
 	}
@@ -216,7 +216,7 @@ class NotificationApiTest {
 		String token = "tok-" + UUID.randomUUID();
 		registerToken(user, token, null).andExpect(status().isOk());
 
-		deleteToken(user, "{\"token\":\"  " + token + "  \"}").andExpect(status().isOk());
+		deleteToken(user, "{\"token\":\"  " + token + "  \"}").andExpect(status().isNoContent());
 
 		assertThat(tokensOf(user)).isEmpty();
 	}
@@ -227,7 +227,7 @@ class NotificationApiTest {
 		String kept = "tok-" + UUID.randomUUID();
 		registerToken(user, kept, null).andExpect(status().isOk());
 
-		deleteToken(user, "{\"token\":\"nothing-" + UUID.randomUUID() + "\"}").andExpect(status().isOk());
+		deleteToken(user, "{\"token\":\"nothing-" + UUID.randomUUID() + "\"}").andExpect(status().isNoContent());
 
 		assertThat(tokensOf(user)).containsExactly(kept);
 	}
@@ -239,8 +239,8 @@ class NotificationApiTest {
 		String token = "tok-" + UUID.randomUUID();
 		registerToken(owner, token, null).andExpect(status().isOk());
 
-		// 응답은 없는 토큰을 지울 때와 같아서 남의 토큰이 있는지 알 수 없다
-		deleteToken(stranger, "{\"token\":\"" + token + "\"}").andExpect(status().isOk());
+		// 응답(204)은 없는 토큰을 지울 때와 같아서 남의 토큰이 있는지 알 수 없다
+		deleteToken(stranger, "{\"token\":\"" + token + "\"}").andExpect(status().isNoContent());
 
 		assertThat(tokensOf(owner)).containsExactly(token);
 	}
