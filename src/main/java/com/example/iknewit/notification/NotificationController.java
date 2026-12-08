@@ -7,12 +7,15 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "알림", description = "FCM Web Push 토큰 등록과 알림 설정")
@@ -36,6 +39,19 @@ public class NotificationController {
 	@PostMapping("/fcm-token")
 	public void registerToken(@AuthenticationPrincipal String userId, @Valid @RequestBody FcmTokenRequest request) {
 		notificationService.registerToken(userId, request);
+	}
+
+	@Operation(summary = "FCM 토큰 삭제",
+		description = "로그아웃할 때 이 기기의 토큰을 지워 이전 계정의 알림이 이 기기로 가지 않게 합니다. 본인 소유의 토큰만 지우고, "
+			+ "없는 토큰이거나 다른 계정의 토큰이어도 아무 일도 하지 않고 똑같이 204로 응답합니다(어느 쪽인지 알려 주지 않습니다). "
+			+ "요청 본문은 토큰 등록과 같고 deviceInfo는 무시합니다. **로그아웃 요청보다 먼저, Access Token이 유효할 때 호출해야 "
+			+ "합니다.** 로그아웃으로 Access Token을 잃은 뒤에는 인증이 되지 않아 호출할 수 없습니다.")
+	@ApiResponse(responseCode = "204", description = "삭제 또는 무시 (본문 없음, 없는 토큰·남의 토큰도 같은 응답)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(토큰 없음·512자 초과·사용할 수 없는 문자)")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	@DeleteMapping("/fcm-token")
+	public void deleteToken(@AuthenticationPrincipal String userId, @Valid @RequestBody FcmTokenRequest request) {
+		notificationService.deleteToken(userId, request);
 	}
 
 	@Operation(summary = "알림 설정 조회", description = "알림 사용 여부와 알림 시각(사용자 타임존 기준, 'HH:mm')을 돌려줍니다.")

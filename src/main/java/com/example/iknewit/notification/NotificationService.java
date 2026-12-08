@@ -86,6 +86,21 @@ public class NotificationService {
 		}
 	}
 
+	/**
+	 * 로그아웃하는 기기의 토큰을 지운다. 사용자와 토큰을 함께 조건으로 걸어서 본인 토큰만 지우고, 없거나 다른 계정의
+	 * 토큰이면 아무것도 지우지 않은 채 정상 종료한다(존재 여부를 응답으로 구별하지 못하게 한다). 한 번의 DELETE라 사용자 행을
+	 * 잠그지 않는다: 등록과 달리 개수 제한 경합이 없고, 같은 토큰을 동시에 지워도 결과가 같다. 탈퇴한 계정의 토큰도 지울 수 있게
+	 * 사용자 존재는 확인하지 않는다.
+	 */
+	public void deleteToken(String userId, FcmTokenRequest request) {
+		String token = request.token().strip();
+		// 등록과 같은 이유로 NUL(U+0000)은 PostgreSQL이 다루지 못해 500이 되므로 미리 400으로 거절한다
+		if (token.indexOf('\u0000') >= 0) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "사용할 수 없는 문자가 포함되어 있습니다.");
+		}
+		tokenRepository.deleteByUserIdAndTokens(userId, List.of(token));
+	}
+
 	@Transactional(readOnly = true)
 	public NotificationSettingsResponse getSettings(String userId) {
 		return NotificationSettingsResponse.of(requireSetting(userId));
