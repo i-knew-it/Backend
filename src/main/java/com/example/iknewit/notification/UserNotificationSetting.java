@@ -7,16 +7,20 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
+// 바뀐 컬럼만 UPDATE한다. 전체 컬럼을 쓰면 enabled와 notifyAt을 동시에 바꾼 요청이 서로의 항목을 옛 값으로 되돌린다
+@DynamicUpdate
 @Table(name = "user_notification_settings")
 public class UserNotificationSetting extends BaseTimeEntity {
 
@@ -42,5 +46,15 @@ public class UserNotificationSetting extends BaseTimeEntity {
 		this.userId = userId;
 		this.notifyAt = notifyAt;
 		this.enabled = enabled;
+	}
+
+	// 값이 있는 항목만 바꾼다. 알림 시각은 분 단위로 다룬다(초는 버린다)
+	public void change(Boolean enabled, LocalTime notifyAt) {
+		if (enabled != null) {
+			this.enabled = enabled;
+		}
+		if (notifyAt != null) {
+			this.notifyAt = notifyAt.truncatedTo(ChronoUnit.MINUTES);
+		}
 	}
 }

@@ -10,6 +10,7 @@ import com.example.iknewit.user.UserLevel;
 import com.example.iknewit.user.UserLevelRepository;
 import com.example.iknewit.user.UserRepository;
 import com.github.f4b6a3.ulid.UlidCreator;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -47,22 +48,46 @@ public class QuestionService {
 	 */
 	@Transactional
 	public QuestionResponse getTodayQuestion(String userId) {
+		User user = requireOnboardedUser(userId);
+		// "오늘"은 서버(UTC) 날짜가 아니라 사용자의 타임존 기준 날짜다
+		LocalDate today = LocalDate.now(ZoneId.of(user.getTimezone()));
+
+		DailyQuestionAssignment assignment = findOrAssign(userId, today);
+		Question question = questionRepository.findById(assignment.getQuestionId())
+			.orElseThrow(() -> new IllegalStateException("배정된 질문이 없습니다: " + assignment.getQuestionId()));
+		// 오늘(사용자 타임존 기준) 이미 답변했는지. 홈 화면이 "답변하러 가기"와 피드백 상태를 구분해서 보여주는 용도다
+		Answer todayAnswer = answerRepository.findByUserIdAndAnsweredDateAndDeletedAtIsNull(userId, today).orElse(null);
+		return QuestionResponse.of(question, assignment.getAssignedDate(), todayAnswer);
+	}
+
+	/**
+	 * 알림용: 기준 시각의 사용자 타임존 날짜에 배정된 질문을 돌려주고, 아직 배정이 없으면 배정한다. 알림 시각에 앱을 아직 열지
+	 * 않은 사용자도 오늘의 질문을 받아야 해서, 배정을 첫 조회에 맡기지 않고 여기서도 만든다(배정은 멱등이라 이후 첫 조회와
+	 * 같은 질문이다). 사용자가 없거나 온보딩 전이거나 맞는 질문이 없으면 {@link ApiException}이다.
+	 */
+	@Transactional
+	public TodayQuestion ensureTodayQuestion(String userId, Instant now) {
+		User user = requireOnboardedUser(userId);
+		LocalDate today = now.atZone(ZoneId.of(user.getTimezone())).toLocalDate();
+		DailyQuestionAssignment assignment = findOrAssign(userId, today);
+		Question question = questionRepository.findById(assignment.getQuestionId())
+			.orElseThrow(() -> new IllegalStateException("배정된 질문이 없습니다: " + assignment.getQuestionId()));
+		return new TodayQuestion(question.getId(), question.getContent());
+	}
+
+	private User requireOnboardedUser(String userId) {
 		// Access Token은 DB를 확인하지 않으므로 그 사이 탈퇴한 계정이면 인증이 유효하지 않은 것으로 본다
 		User user = userRepository.findByIdAndDeletedAtIsNull(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		if (!user.isOnboardingCompleted()) {
 			throw new ApiException(ErrorCode.ONBOARDING_REQUIRED);
 		}
-		// "오늘"은 서버(UTC) 날짜가 아니라 사용자의 타임존 기준 날짜다
-		LocalDate today = LocalDate.now(ZoneId.of(user.getTimezone()));
+		return user;
+	}
 
-		DailyQuestionAssignment assignment = assignmentRepository.findByUserIdAndAssignedDate(userId, today)
+	private DailyQuestionAssignment findOrAssign(String userId, LocalDate today) {
+		return assignmentRepository.findByUserIdAndAssignedDate(userId, today)
 			.orElseGet(() -> assignToday(userId, today));
-		Question question = questionRepository.findById(assignment.getQuestionId())
-			.orElseThrow(() -> new IllegalStateException("배정된 질문이 없습니다: " + assignment.getQuestionId()));
-		// 오늘(사용자 타임존 기준) 이미 답변했는지. 홈 화면이 "답변하러 가기"와 피드백 상태를 구분해서 보여주는 용도다
-		Answer todayAnswer = answerRepository.findByUserIdAndAnsweredDateAndDeletedAtIsNull(userId, today).orElse(null);
-		return QuestionResponse.of(question, assignment.getAssignedDate(), todayAnswer);
 	}
 
 	private DailyQuestionAssignment assignToday(String userId, LocalDate today) {
