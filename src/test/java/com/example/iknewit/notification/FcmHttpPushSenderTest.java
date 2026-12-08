@@ -159,6 +159,35 @@ class FcmHttpPushSenderTest {
 	}
 
 	@Test
+	void 헤더를_받은_뒤_본문이_멈추면_전체_제한_시간_뒤에_취소하고_불명확으로_본다() throws Exception {
+		// JDK의 요청 타임아웃은 헤더까지만 덮는다(본문이 멈추면 send가 끝나지 않는다). 헤더만 보내고 본문을 멈추는 서버
+		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/", exchange -> {
+			requests.incrementAndGet();
+			exchange.sendResponseHeaders(200, 100);
+			exchange.getResponseBody().write('x');
+			exchange.getResponseBody().flush();
+			try {
+				Thread.sleep(4000);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			exchange.close();
+		});
+		server.start();
+		URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+
+		long start = System.nanoTime();
+		PushResult result = sender(base, Duration.ofMillis(500)).send(List.of("stalled"), MESSAGE);
+		long elapsedMillis = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+		assertThat(result).isEqualTo(PushResult.allUncertain(1));
+		// 본문이 끝나기(4초) 한참 전에 제한 시간(0.5초)으로 끝난다
+		assertThat(elapsedMillis).isLessThan(2500);
+		assertThat(requests.get()).isEqualTo(1);
+	}
+
+	@Test
 	void 연결을_맺지_못하면_확정_실패로_본다() throws Exception {
 		// 열었다 닫은 포트: 연결이 거부되어 요청이 나가지 않았다
 		URI base = startServer(token -> new Reply(200, "{}"));

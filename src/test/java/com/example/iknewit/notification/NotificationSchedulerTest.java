@@ -403,6 +403,41 @@ class NotificationSchedulerTest {
 	}
 
 	@Test
+	void 서머타임이_있는_CET_같은_시간대_약어_이름은_Java와_어긋나므로_대상에서_뺀다() {
+		saveQuestion("질문");
+		// 2030-07-15 07:00Z: 파리는 서머타임(CEST)이라 현지 09:00. PostgreSQL은 CET을 서머타임 없는 약어(+01, 08:00)로 해석해
+		// Java와 1시간 어긋난다. 어긋난 채로 두면 CET 사용자(알림 08:00)는 PostgreSQL에서는 막 알림 시각이라 대상이 된다
+		Instant summer = Instant.parse("2030-07-15T07:00:00Z");
+		Fixture cet = fixture("CET", LocalTime.of(8, 0), true, true, 1);
+		Fixture paris = fixture("Europe/Paris", LocalTime.of(9, 0), true, true, 1);
+		// 약어와 이름이 겹치지만 서머타임이 없어 결과가 같은 UTC는 계속 대상이다(약어 겹침을 모두 빼면 UTC 사용자가 끊긴다)
+		Fixture utc = fixture("UTC", LocalTime.of(7, 0), true, true, 1);
+
+		int sent = scheduler.run(summer);
+
+		assertThat(sent).isEqualTo(2);
+		assertThat(sentTokenLists()).containsExactlyInAnyOrder(paris.tokens(), utc.tokens());
+		assertThat(logRepository.existsByUserIdAndSentDate(cet.userId(), LocalDate.of(2030, 7, 15))).isFalse();
+	}
+
+	@Test
+	void 서머타임_전환일에는_현지_시각의_차가_아니라_실제_경과_시간으로_윈도우를_잰다() {
+		saveQuestion("질문");
+		// 뉴욕 2030-03-10 02:00(EST)에 03:00(EDT)로 건너뛴다. 알림 01:45(=06:45Z)에서 25분 뒤인 07:10Z는 현지 03:10으로,
+		// 현지 시각의 차는 85분이지만 실제 경과는 25분이다
+		Fixture user = fixture("America/New_York", LocalTime.of(1, 45), true, true, 1);
+
+		// 실제 경과 29분 59초(07:14:59Z, 현지 03:14:59)는 윈도우 안이다
+		assertThat(scheduler.run(Instant.parse("2030-03-10T07:14:59Z"))).isEqualTo(1);
+		assertThat(logRepository.existsByUserIdAndSentDate(user.userId(), LocalDate.of(2030, 3, 10))).isTrue();
+
+		// 다른 사용자: 실제 경과가 정확히 30분(07:15Z)이면 일반 날짜처럼 제외한다
+		Fixture boundary = fixture("America/New_York", LocalTime.of(1, 45), true, true, 1);
+		assertThat(scheduler.run(Instant.parse("2030-03-10T07:15:00Z"))).isZero();
+		assertThat(logRepository.existsByUserIdAndSentDate(boundary.userId(), LocalDate.of(2030, 3, 10))).isFalse();
+	}
+
+	@Test
 	void 알림을_끈_사용자는_제외한다() {
 		saveQuestion("질문");
 		fixture("Asia/Seoul", LocalTime.of(9, 0), false, true, 1);

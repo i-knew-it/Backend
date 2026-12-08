@@ -35,13 +35,18 @@ public class FirebaseConfig {
 			log.warn("firebase.credentials-path가 설정되지 않아 푸시 알림 발송이 꺼져 있습니다.");
 			return new DisabledPushSender();
 		}
+		// OAuth Bearer 토큰이 평문으로 나가지 않게 운영 설정 경로에서는 HTTPS만 허용한다(로컬 HTTP 테스트는 발송기를 직접 만든다)
+		URI base = URI.create(baseUrl);
+		if (!"https".equalsIgnoreCase(base.getScheme()) || base.getHost() == null) {
+			throw new IllegalStateException("firebase.fcm-base-url은 https 주소여야 합니다.");
+		}
 		try (InputStream in = new FileInputStream(credentialsPath)) {
 			GoogleCredentials credentials = GoogleCredentials.fromStream(in);
 			if (!(credentials instanceof ServiceAccountCredentials serviceAccount) || serviceAccount.getProjectId() == null) {
 				throw new IllegalStateException("firebase.credentials-path는 project_id가 있는 서비스 계정 JSON이어야 합니다.");
 			}
 			return new FcmHttpPushSender(credentials.createScoped(List.of(MESSAGING_SCOPE)), serviceAccount.getProjectId(),
-				URI.create(baseUrl), Duration.ofMillis(connectTimeoutMs), Duration.ofMillis(requestTimeoutMs));
+				base, Duration.ofMillis(connectTimeoutMs), Duration.ofMillis(requestTimeoutMs));
 		} catch (IOException e) {
 			throw new IllegalStateException("firebase.credentials-path의 서비스 계정 파일을 읽을 수 없습니다: " + credentialsPath, e);
 		}

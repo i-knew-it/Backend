@@ -93,6 +93,20 @@ class FirebaseConfigTest {
 	}
 
 	@Test
+	void FCM_주소가_https가_아니면_기동을_실패시킨다() throws Exception {
+		Path file = writeFakeServiceAccount();
+
+		runner.withPropertyValues("firebase.credentials-path=" + file, "firebase.fcm-base-url=http://fcm.example.com")
+			.run(context -> {
+				assertThat(context).hasFailed();
+				assertThat(context.getStartupFailure()).hasStackTraceContaining("https 주소여야 합니다");
+			});
+		// 서비스 계정이 없어 발송이 꺼진 상태에서는 주소를 보지 않는다
+		runner.withPropertyValues("firebase.credentials-path=", "firebase.fcm-base-url=http://fcm.example.com")
+			.run(context -> assertThat(context).hasNotFailed());
+	}
+
+	@Test
 	void 서비스_계정이_아닌_자격_증명이면_기동을_실패시킨다() throws Exception {
 		Path file = tempDir.resolve("user.json");
 		Files.writeString(file, "{\"type\":\"authorized_user\",\"client_id\":\"a\",\"client_secret\":\"b\","

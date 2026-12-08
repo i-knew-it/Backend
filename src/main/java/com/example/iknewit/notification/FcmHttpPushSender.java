@@ -15,6 +15,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -144,19 +148,36 @@ public class FcmHttpPushSender implements PushSender {
 			.POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(Map.of("message", fcmMessage)),
 				StandardCharsets.UTF_8))
 			.build();
+		// JDK HttpRequest.timeout은 응답 헤더를 받을 때까지만 보장하고 본문 수신은 덮지 않는다(헤더 뒤 본문이 멈추면 send가
+		// 끝나지 않는다). 그래서 sendAsync의 전체 완료에 시간 제한을 걸고, 넘으면 요청을 취소해 불명확으로 본다
+		CompletableFuture<HttpResponse<String>> future = httpClient.sendAsync(request,
+			HttpResponse.BodyHandlers.ofString());
 		try {
-			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+			HttpResponse<String> response = future.get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
 			Outcome outcome = classify(response.statusCode(), response.body());
 			if (outcome != Outcome.SUCCESS && outcome != Outcome.INVALID_TOKEN) {
 				log.warn("FCM 발송이 실패했습니다: status={}, outcome={}", response.statusCode(), outcome);
 			}
 			return outcome;
-		} catch (IOException e) {
-			Outcome outcome = classify(e);
-			log.warn("FCM 호출이 실패했습니다: {}, outcome={}", e.getClass().getSimpleName(), outcome);
-			return outcome;
-		} catch (RuntimeException e) {
+		} catch (TimeoutException e) {
+			// 요청은 나갔고 응답이 끝나지 않았다: FCM이 이미 처리했을 수 있다
+			future.cancel(true);
+			log.warn("FCM 응답이 제한 시간 안에 끝나지 않았습니다: outcome={}", Outcome.UNCERTAIN);
+			return Outcome.UNCERTAIN;
+		} catch (ExecutionException e) {
+			if (e.getCause() instanceof IOException io) {
+				Outcome outcome = classify(io);
+				log.warn("FCM 호출이 실패했습니다: {}, outcome={}", io.getClass().getSimpleName(), outcome);
+				return outcome;
+			}
 			// 원인을 알 수 없는 예외는 보냈는지 알 수 없는 것으로 본다(중복 발송보다 안전한 쪽)
+			log.warn("FCM 호출이 실패했습니다: {}", e.getCause() == null ? "unknown" : e.getCause().getClass().getSimpleName());
+			return Outcome.UNCERTAIN;
+		} catch (InterruptedException e) {
+			future.cancel(true);
+			throw e;
+		} catch (RuntimeException e) {
+			future.cancel(true);
 			log.warn("FCM 호출이 실패했습니다: {}", e.getClass().getSimpleName());
 			return Outcome.UNCERTAIN;
 		}
