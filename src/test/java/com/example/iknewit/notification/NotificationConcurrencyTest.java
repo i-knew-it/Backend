@@ -1,12 +1,22 @@
 package com.example.iknewit.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.example.iknewit.common.TestNicknames;
+import com.example.iknewit.notification.NotificationDispatcher.Result;
+import com.example.iknewit.notification.PushSender.PushResult;
+import com.example.iknewit.question.QuestionService;
+import com.example.iknewit.question.TodayQuestion;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
+import java.time.Instant;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -14,6 +24,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,6 +53,10 @@ class NotificationConcurrencyTest {
 	PlatformTransactionManager transactionManager;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
+	@Autowired
+	NotificationLogRepository logRepository;
+	@Autowired
+	FcmService fcmService;
 	@MockitoBean
 	PushSender pushSender;
 
@@ -57,6 +72,7 @@ class NotificationConcurrencyTest {
 
 	private void cleanUp(String... userIds) {
 		for (String userId : userIds) {
+			jdbcTemplate.update("delete from notification_logs where user_id = ?", userId);
 			jdbcTemplate.update("delete from user_fcm_tokens where user_id = ?", userId);
 			jdbcTemplate.update("delete from user_notification_settings where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);
@@ -110,6 +126,61 @@ class NotificationConcurrencyTest {
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new IllegalStateException("대기 중 중단되었습니다.", e);
+		}
+	}
+
+	@Test
+	void 같은_사용자의_알림을_동시에_보내려_해도_한_번만_보낸다() throws Exception {
+		User user = saveUser();
+		try {
+			tokenRepository.saveAndFlush(UserFcmToken.builder().userId(user.getId()).token("tok-" + UUID.randomUUID()).build());
+			AtomicInteger sends = new AtomicInteger();
+			doAnswer(invocation -> {
+				sends.incrementAndGet();
+				// 선점한 쪽이 발송하는 동안 나머지가 모두 선점을 시도해 볼 시간을 준다
+				Thread.sleep(150);
+				List<String> tokens = invocation.getArgument(0);
+				return new PushResult(tokens.size(), 0, List.of());
+			}).when(pushSender).send(any(), any());
+			// 질문 확보는 이 테스트의 관심사가 아니므로 고정 응답을 주고, 선점(notification_logs)과 발송은 실제 구성품을 쓴다
+			QuestionService questionService = mock(QuestionService.class);
+			when(questionService.ensureTodayQuestion(any(), any())).thenReturn(new TodayQuestion("Q-1", "동시성 질문"));
+			NotificationDispatcher dispatcher = new NotificationDispatcher(questionService, logRepository, fcmService);
+			Instant now = Instant.parse("2030-01-15T00:00:00Z");
+
+			int threads = 6;
+			CountDownLatch ready = new CountDownLatch(threads);
+			CountDownLatch go = new CountDownLatch(1);
+			ExecutorService executor = Executors.newFixedThreadPool(threads);
+			List<Result> results = new ArrayList<>();
+			try {
+				List<Future<Result>> futures = new ArrayList<>();
+				for (int i = 0; i < threads; i++) {
+					futures.add(executor.submit(() -> {
+						ready.countDown();
+						if (!go.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+							throw new IllegalStateException("시작 신호를 받지 못했습니다.");
+						}
+						return dispatcher.dispatch(user.getId(), "Asia/Seoul", now);
+					}));
+				}
+				assertThat(ready.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+				go.countDown();
+				for (Future<Result> future : futures) {
+					results.add(future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+				}
+			} finally {
+				executor.shutdownNow();
+			}
+
+			// 선점은 정확히 한 요청만 얻고 나머지는 보내지 않고 물러난다
+			assertThat(results).filteredOn(result -> result == Result.SENT).hasSize(1);
+			assertThat(results).filteredOn(result -> result == Result.ALREADY_CLAIMED).hasSize(threads - 1);
+			assertThat(sends.get()).isEqualTo(1);
+			assertThat(jdbcTemplate.queryForObject("select count(*) from notification_logs where user_id = ?",
+				Integer.class, user.getId())).isEqualTo(1);
+		} finally {
+			cleanUp(user.getId());
 		}
 	}
 

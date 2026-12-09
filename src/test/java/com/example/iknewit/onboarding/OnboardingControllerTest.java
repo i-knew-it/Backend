@@ -80,6 +80,26 @@ class OnboardingControllerTest {
 	}
 
 	@Test
+	void 탈퇴한_계정의_토큰은_유효해도_온보딩_상태와_완료가_401이고_아무것도_저장되지_않는다() throws Exception {
+		User user = saveUser();
+		String token = bearer(user);
+		user.softDelete();
+		userRepository.saveAndFlush(user);
+
+		mockMvc.perform(get("/onboarding/status").header(HttpHeaders.AUTHORIZATION, token))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+		mockMvc.perform(post("/onboarding/complete").header(HttpHeaders.AUTHORIZATION, token)
+				.contentType(MediaType.APPLICATION_JSON).content(VALID_BODY))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+
+		assertThat(userLevelRepository.findByUserId(user.getId())).isEmpty();
+		assertThat(notificationSettingRepository.findByUserId(user.getId())).isEmpty();
+		assertThat(userStreakRepository.findByUserId(user.getId())).isEmpty();
+	}
+
+	@Test
 	void 온보딩_전에는_완료_여부가_false다() throws Exception {
 		fetchStatus(saveUser())
 			.andExpect(status().isOk())

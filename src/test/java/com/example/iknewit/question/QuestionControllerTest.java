@@ -102,6 +102,21 @@ class QuestionControllerTest {
 	}
 
 	@Test
+	void 탈퇴한_계정의_토큰은_유효해도_오늘의_질문이_401이고_배정도_만들지_않는다() throws Exception {
+		User user = onboardedUser(LevelType.BEGINNER);
+		String token = "Bearer " + jwtProvider.createAccessToken(user.getId());
+		user.softDelete();
+		userRepository.saveAndFlush(user);
+
+		// Access Token은 DB를 확인하지 않으므로, 서비스가 탈퇴 여부를 보고 TOKEN_INVALID로 거절해야 한다
+		mockMvc.perform(get("/questions/today").header(HttpHeaders.AUTHORIZATION, token))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+
+		assertThat(assignmentRepository.findAll()).noneMatch(a -> a.getUserId().equals(user.getId()));
+	}
+
+	@Test
 	void 온보딩을_하지_않았으면_403이다() throws Exception {
 		User user = saveUser(false, "Asia/Seoul");
 
