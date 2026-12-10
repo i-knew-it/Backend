@@ -340,8 +340,10 @@ class HistoryApiTest {
 			Map.of("limit", "-1"),
 			Map.of("limit", "abc"),
 			Map.of("limit", "99999999999"),
-			Map.of("cursor", "0".repeat(26)),  // 없는 답변
-			Map.of("cursor", ""));
+			Map.of("cursor", "0".repeat(26)),  // 없는 답변(ULID 형식은 맞음)
+			Map.of("cursor", ""),
+			Map.of("cursor", "0".repeat(25) + "\u0000"),  // NUL: PostgreSQL text에 넣을 수 없어 DB까지 가면 500이 된다
+			Map.of("cursor", "not-a-ulid"));
 		for (Map<String, String> params : invalid) {
 			history(user, params)
 				.andExpect(status().isBadRequest())

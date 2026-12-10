@@ -30,6 +30,8 @@ public class HistoryService {
 
 	private static final Pattern MONTH_FORMAT = Pattern.compile("\\d{4}-\\d{2}");
 	private static final Pattern LIMIT_FORMAT = Pattern.compile("\\d{1,3}");
+	// 답변 id(ULID)의 형식: Crockford Base32 26자(ulid-creator가 대문자로 만든다)
+	private static final Pattern ULID_FORMAT = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}");
 
 	private final UserRepository userRepository;
 	private final AnswerRepository answerRepository;
@@ -113,8 +115,13 @@ public class HistoryService {
 	/**
 	 * 커서(answerId)를 정렬 위치(답변일, id)로 바꾼다. 내 답변이면 삭제된 답변이어도 받아들인다(목록을 넘기는 사이에
 	 * 그 답변이 삭제돼도 이어서 읽을 수 있게). 남의 답변이나 없는 id는 잘못된 커서로 보고 400이다.
+	 * 조회 전에 ULID 형식부터 확인한다. NUL(U+0000)이 든 값은 PostgreSQL text에 넣을 수 없어 DB까지 가면 처리되지 않는
+	 * 예외(500)가 되고, 형식이 틀린 값은 어차피 없는 id라 DB를 부를 필요가 없다.
 	 */
 	private Position resolveCursor(String userId, String cursor) {
+		if (!ULID_FORMAT.matcher(cursor).matches()) {
+			throw invalid("cursor가 올바르지 않습니다.");
+		}
 		return answerRepository.findById(cursor)
 			.filter(answer -> answer.getUserId().equals(userId))
 			.map(answer -> new Position(answer.getAnsweredDate(), answer.getId()))
