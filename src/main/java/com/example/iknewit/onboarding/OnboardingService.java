@@ -7,7 +7,6 @@ import com.example.iknewit.notification.UserNotificationSettingRepository;
 import com.example.iknewit.onboarding.dto.FieldLevelRequest;
 import com.example.iknewit.onboarding.dto.OnboardingRequest;
 import com.example.iknewit.onboarding.dto.OnboardingStatusResponse;
-import com.example.iknewit.question.ConceptTags;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserLevel;
 import com.example.iknewit.user.UserLevelRepository;
@@ -16,9 +15,7 @@ import com.example.iknewit.user.UserStreak;
 import com.example.iknewit.user.UserStreakRepository;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,7 +40,7 @@ public class OnboardingService {
 
 	@Transactional
 	public void completeOnboarding(String userId, OnboardingRequest request) {
-		validateFields(request.fields());
+		FieldSelection.validate(request.fields());
 		String timezone = validateTimezone(request.timezone());
 
 		// 사용자 행을 잠그고 완료 여부를 확인한다. 더블클릭 등으로 요청이 겹쳐도 한 번만 처리되고 나머지는 409가 된다
@@ -76,18 +73,6 @@ public class OnboardingService {
 		User user = userRepository.findByIdAndDeletedAtIsNull(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		return new OnboardingStatusResponse(user.isOnboardingCompleted());
-	}
-
-	private void validateFields(List<FieldLevelRequest> fields) {
-		Set<String> seen = new HashSet<>();
-		for (FieldLevelRequest field : fields) {
-			if (!ConceptTags.ALL.contains(field.conceptTag())) {
-				throw new ApiException(ErrorCode.VALIDATION_ERROR, "지원하지 않는 분야입니다: " + field.conceptTag());
-			}
-			if (!seen.add(field.conceptTag())) {
-				throw new ApiException(ErrorCode.VALIDATION_ERROR, "같은 분야를 중복해서 선택할 수 없습니다: " + field.conceptTag());
-			}
-		}
 	}
 
 	// 지역 ID(Asia/Seoul)만 허용한다. ZoneId.of는 "+09:00" 같은 오프셋도 받아서 목록으로 확인한다
