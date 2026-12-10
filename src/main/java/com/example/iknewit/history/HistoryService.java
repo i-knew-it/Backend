@@ -45,7 +45,7 @@ public class HistoryService {
 	}
 
 	/**
-	 * month("YYYY-MM")에 학습을 완료한 날짜. month가 없으면 사용자 타임존 기준 이번 달이다.
+	 * month("YYYY-MM")에 학습을 완료한 날과 그날의 답변 id. month가 없으면 사용자 타임존 기준 이번 달이다.
 	 * 날짜는 답변일(answered_date, 제출 시점의 사용자 타임존 기준)이고, 삭제된 답변과 완료하지 않은 답변은 빠진다.
 	 */
 	@Transactional(readOnly = true)
@@ -55,7 +55,7 @@ public class HistoryService {
 			? YearMonth.now(ZoneId.of(user.getTimezone()))
 			: parseMonth(month);
 		return new CalendarResponse(target.toString(),
-			queryRepository.findCompletedDates(userId, target.atDay(1), target.atEndOfMonth()));
+			queryRepository.findCompletedDays(userId, target.atDay(1), target.atEndOfMonth()));
 	}
 
 	/**
