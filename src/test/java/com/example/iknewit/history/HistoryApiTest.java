@@ -124,11 +124,11 @@ class HistoryApiTest {
 	// ---------- 캘린더 ----------
 
 	@Test
-	void 캘린더는_그_달에_학습을_완료한_날짜만_오름차순으로_준다() throws Exception {
+	void 캘린더는_그_달에_학습을_완료한_날과_답변_id를_오름차순으로_준다() throws Exception {
 		User user = saveUser();
 		complete(user, day("2026-11-30"), "OS");          // 지난달
-		complete(user, day("2026-12-31"), "OS");
-		complete(user, day("2026-12-01"), "Network");
+		Answer last = complete(user, day("2026-12-31"), "OS");
+		Answer first = complete(user, day("2026-12-01"), "Network");
 		submit(user, day("2026-12-15"), "OS");            // 제출만 함(미완료)
 		delete(complete(user, day("2026-12-20"), "OS"));  // 완료했지만 삭제됨
 		complete(user, day("2027-01-01"), "OS");          // 다음 달
@@ -136,9 +136,13 @@ class HistoryApiTest {
 		calendar(user, "2026-12")
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.month").value("2026-12"))
-			.andExpect(jsonPath("$.completedDates.length()").value(2))
-			.andExpect(jsonPath("$.completedDates[0]").value("2026-12-01"))
-			.andExpect(jsonPath("$.completedDates[1]").value("2026-12-31"));
+			.andExpect(jsonPath("$.days.length()").value(2))
+			.andExpect(jsonPath("$.days[0].date").value("2026-12-01"))
+			.andExpect(jsonPath("$.days[0].answerId").value(first.getId()))
+			.andExpect(jsonPath("$.days[1].date").value("2026-12-31"))
+			.andExpect(jsonPath("$.days[1].answerId").value(last.getId()))
+			// 날짜 문자열만 담던 예전 필드는 없다
+			.andExpect(jsonPath("$.completedDates").doesNotExist());
 	}
 
 	@Test
@@ -149,7 +153,7 @@ class HistoryApiTest {
 		calendar(user, "2026-02")
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.month").value("2026-02"))
-			.andExpect(jsonPath("$.completedDates.length()").value(0));
+			.andExpect(jsonPath("$.days.length()").value(0));
 	}
 
 	@Test
@@ -158,25 +162,27 @@ class HistoryApiTest {
 		String zone = "Pacific/Kiritimati";
 		User user = saveUser(zone);
 		LocalDate today = LocalDate.now(ZoneId.of(zone));
-		complete(user, today, "OS");
+		Answer answer = complete(user, today, "OS");
 
 		calendar(user, null)
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.month").value(YearMonth.from(today).toString()))
-			.andExpect(jsonPath("$.completedDates[0]").value(today.toString()));
+			.andExpect(jsonPath("$.days[0].date").value(today.toString()))
+			.andExpect(jsonPath("$.days[0].answerId").value(answer.getId()));
 	}
 
 	@Test
 	void 캘린더에_남의_완료_날짜는_나오지_않는다() throws Exception {
 		User me = saveUser();
 		User other = saveUser();
-		complete(me, day("2026-12-03"), "OS");
+		Answer mine = complete(me, day("2026-12-03"), "OS");
 		complete(other, day("2026-12-04"), "OS");
 
 		calendar(me, "2026-12")
 			.andExpect(status().isOk())
-			.andExpect(jsonPath("$.completedDates.length()").value(1))
-			.andExpect(jsonPath("$.completedDates[0]").value("2026-12-03"));
+			.andExpect(jsonPath("$.days.length()").value(1))
+			.andExpect(jsonPath("$.days[0].date").value("2026-12-03"))
+			.andExpect(jsonPath("$.days[0].answerId").value(mine.getId()));
 	}
 
 	@Test
@@ -373,6 +379,6 @@ class HistoryApiTest {
 		calendar(user, "2026-12")
 			.andExpect(status().isUnauthorized())
 			.andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"))
-			.andExpect(jsonPath("$.completedDates").doesNotExist());
+			.andExpect(jsonPath("$.days").doesNotExist());
 	}
 }

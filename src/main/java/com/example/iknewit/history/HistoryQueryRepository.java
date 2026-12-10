@@ -1,6 +1,7 @@
 package com.example.iknewit.history;
 
 import com.example.iknewit.answer.AnswerStatus;
+import com.example.iknewit.history.dto.CalendarDay;
 import com.example.iknewit.history.dto.HistoryItem;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
@@ -21,11 +22,15 @@ public class HistoryQueryRepository {
 		this.entityManager = entityManager;
 	}
 
-	/** from~to(양끝 포함) 중 학습을 완료한 날짜. 사용자당 하루 1건이라 날짜가 겹치지 않지만 distinct로 한 번 더 막는다. */
-	public List<LocalDate> findCompletedDates(String userId, LocalDate from, LocalDate to) {
-		return entityManager.createQuery("select distinct a.answeredDate from Answer a "
+	/**
+	 * from~to(양끝 포함) 중 학습을 완료한 날과 그날의 답변 id. 삭제되지 않은 답변은 사용자당 하루 1건
+	 * (부분 유니크 인덱스 uq_answers_user_date_active)이라 날짜가 겹치지 않는다.
+	 */
+	public List<CalendarDay> findCompletedDays(String userId, LocalDate from, LocalDate to) {
+		return entityManager.createQuery("select new com.example.iknewit.history.dto.CalendarDay("
+				+ "a.answeredDate, a.id) from Answer a "
 				+ "where a.userId = :userId and a.deletedAt is null and a.status = :completed "
-				+ "and a.answeredDate between :from and :to order by a.answeredDate asc", LocalDate.class)
+				+ "and a.answeredDate between :from and :to order by a.answeredDate asc", CalendarDay.class)
 			.setParameter("userId", userId)
 			.setParameter("completed", AnswerStatus.COMPLETED)
 			.setParameter("from", from)

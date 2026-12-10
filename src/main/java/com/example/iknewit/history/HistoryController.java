@@ -24,7 +24,8 @@ public class HistoryController {
 	}
 
 	@Operation(summary = "학습 캘린더",
-		description = "해당 월에 학습을 완료한 날짜 목록(오름차순)입니다. 날짜는 답변일(사용자 타임존 기준)이고, "
+		description = "해당 월에 학습을 완료한 날 목록(오름차순)입니다. 각 날은 {date, answerId}이고, answerId로 그날의 노트"
+			+ "(GET /notes/{answerId})를 조회합니다. 날짜는 답변일(사용자 타임존 기준)이고, "
 			+ "완료하지 않은 답변과 삭제된 답변은 빠집니다. month를 생략하면 사용자 타임존 기준 이번 달입니다.")
 	@ApiResponse(responseCode = "200", description = "조회 성공")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(month 형식이 YYYY-MM이 아님)")
