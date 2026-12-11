@@ -58,21 +58,30 @@ class AccountCodeFlowTest {
 	@Autowired
 	SocialAuthService socialAuthService;
 	@Autowired
+	AccountPurgeScheduler purgeScheduler;
+	@Autowired
 	JwtProvider jwtProvider;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
 	@Autowired
 	ApplicationEvents events;
+	@Autowired
+	org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 	@MockitoBean
 	JavaMailSender mailSender;
 
 	private final List<String> createdUserIds = new ArrayList<>();
+	private final List<String> createdEmails = new ArrayList<>();
 
+	// 완전 삭제는 메일 인증번호를 지우지 않으므로(이메일만으로 묶여 있어 같은 이메일의 새 계정 코드를 지울 수 있음) 따로 지운다
 	@AfterEach
 	void cleanUp() {
 		for (String userId : createdUserIds) {
 			jdbcTemplate.update("update users set deleted_at = '2000-01-01T00:00:00Z' where id = ?", userId);
 			purgeService.purge(userId, deletionPolicy.cutoff(Instant.now()));
+		}
+		for (String email : createdEmails) {
+			jdbcTemplate.update("delete from email_codes where email = ?", email);
 		}
 	}
 
@@ -81,6 +90,7 @@ class AccountCodeFlowTest {
 			.email("acf-" + UUID.randomUUID() + "@gmail.com").nickname(TestNicknames.unique("구글탈퇴"))
 			.provider(AuthProvider.GOOGLE).providerId("sub-" + UUID.randomUUID()).timezone("Asia/Seoul").build());
 		createdUserIds.add(user.getId());
+		createdEmails.add(user.getEmail());
 		return user;
 	}
 
@@ -89,6 +99,7 @@ class AccountCodeFlowTest {
 			.email("acf-" + UUID.randomUUID() + "@example.com").passwordHash("{bcrypt}x")
 			.nickname(TestNicknames.unique("메일탈퇴")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
 		createdUserIds.add(user.getId());
+		createdEmails.add(user.getEmail());
 		return user;
 	}
 
@@ -166,8 +177,23 @@ class AccountCodeFlowTest {
 			.andExpect(status().isNoContent())
 			.andExpect(header().string(HttpHeaders.SET_COOKIE, org.hamcrest.Matchers.containsString("Max-Age=0")));
 		assertThat(isDeleted(user)).isTrue();
-		assertThat(jdbcTemplate.queryForObject("select count(*) from email_codes where email = ?", Integer.class,
-			user.getEmail())).isZero();
+		// 남은 인증번호는 모두 쓸 수 없다. 행은 발송 제한 이력 때문에 남긴다
+		assertThat(jdbcTemplate.queryForObject("select count(*) from email_codes where email = ? and expires_at > now()",
+			Integer.class, user.getEmail())).isZero();
+	}
+
+	@Test
+	void 탈퇴하고_복구해도_인증번호_발송_제한은_이어진다() throws Exception {
+		User user = googleUser();
+		deleteGoogleUser(user);
+		requestRestoreCode(user.getEmail()).andExpect(status().isNoContent());
+		restoreWithCode(user.getEmail(), lastCode(user.getEmail(), EmailCodePurpose.ACCOUNT_RESTORE))
+			.andExpect(status().isOk());
+
+		// 방금(60초 안에) 탈퇴 인증번호를 받았으므로, 탈퇴·복구를 거쳐도 바로 다시 받을 수 없다
+		requestDeletionCode(user)
+			.andExpect(status().isTooManyRequests())
+			.andExpect(header().exists(HttpHeaders.RETRY_AFTER));
 	}
 
 	@Test
@@ -332,5 +358,62 @@ class AccountCodeFlowTest {
 			.andExpect(status().isBadRequest())
 			.andExpect(jsonPath("$.error.code").value("EMAIL_CODE_INVALID"));
 		assertThat(isDeleted(user)).isTrue();
+	}
+
+	// ---------- 만료된 인증번호 정리 ----------
+
+	@Test
+	void 예약_실행처럼_트랜잭션_없이_불러도_쓸모없어진_인증번호_행을_지운다() throws Exception {
+		User user = googleUser();
+		requestDeletionCode(user).andExpect(status().isNoContent());
+		// 코드가 만료되고 발송 윈도우도 하루 넘게 지난 행으로 만든다
+		jdbcTemplate.update("update email_codes set expires_at = now() - interval '2 days', "
+			+ "window_started_at = now() - interval '2 days', last_sent_at = now() - interval '2 days' where email = ?",
+			user.getEmail());
+
+		// 스케줄러의 scheduled()는 같은 객체의 메서드를 직접 부르므로 @Transactional 프록시를 거치지 않는다.
+		// 그래서 저장소 메서드가 스스로 트랜잭션을 열어야 한다(테스트도 트랜잭션 밖에서 부른다)
+		purgeScheduler.cleanUpEmailCodes(Instant.now());
+
+		assertThat(jdbcTemplate.queryForObject("select count(*) from email_codes where email = ?", Integer.class,
+			user.getEmail())).isZero();
+	}
+
+	// ---------- 동시 복구 ----------
+
+	@Test
+	void 비밀번호로_동시에_두_번_복구해도_둘_다_로그인되고_계정은_한_번만_복구된다() throws Exception {
+		String password = "Password1!";
+		User user = userRepository.saveAndFlush(User.builder()
+			.email("acf-" + UUID.randomUUID() + "@example.com").passwordHash(passwordEncoder.encode(password))
+			.nickname(TestNicknames.unique("동시복구")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+		createdUserIds.add(user.getId());
+		createdEmails.add(user.getEmail());
+		jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
+		String body = "{\"email\":\"%s\",\"password\":\"%s\"}".formatted(user.getEmail(), password);
+
+		java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+		java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+		try {
+			List<java.util.concurrent.Future<Integer>> results = new ArrayList<>();
+			for (int i = 0; i < 2; i++) {
+				results.add(pool.submit(() -> {
+					start.await();
+					return mockMvc.perform(post("/auth/account/restore").contentType(MediaType.APPLICATION_JSON)
+						.content(body)).andReturn().getResponse().getStatus();
+				}));
+			}
+			start.countDown();
+			for (java.util.concurrent.Future<Integer> result : results) {
+				// 먼저 잠근 요청이 복구하고, 다른 요청은 복구된 계정을 최신 해시로 다시 확인한 뒤 로그인한다
+				assertThat(result.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+			}
+		} finally {
+			pool.shutdownNow();
+		}
+		assertThat(isDeleted(user)).isFalse();
+		// 단일 디바이스 로그인이라 Refresh Token은 마지막 세션 하나만 남는다
+		assertThat(jdbcTemplate.queryForObject("select count(*) from refresh_tokens where user_id = ?", Integer.class,
+			user.getId())).isOne();
 	}
 }

@@ -4,10 +4,12 @@ import com.example.iknewit.auth.AuthResult;
 import com.example.iknewit.auth.RefreshCookieFactory;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.user.PendingDeletionException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -45,6 +47,10 @@ public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
 			response.addHeader(HttpHeaders.SET_COOKIE, cookieFactory.create(result.refreshToken()).toString());
 			invalidateSession(request);
 			redirector.success(response);
+		} catch (PendingDeletionException e) {
+			// 탈퇴 유예 중인 계정: 프론트가 복구 안내에 기한을 보여줄 수 있게 UTC 시각(ISO-8601)을 함께 보낸다
+			invalidateSession(request);
+			redirector.failure(response, e.getErrorCode(), Map.of("restoreUntil", e.getRestoreUntil().toString()));
 		} catch (ApiException e) {
 			invalidateSession(request);
 			redirector.failure(response, e.getErrorCode());

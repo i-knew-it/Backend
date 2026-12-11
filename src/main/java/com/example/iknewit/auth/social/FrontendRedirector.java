@@ -3,6 +3,7 @@ package com.example.iknewit.auth.social;
 import com.example.iknewit.common.config.AppProperties;
 import com.example.iknewit.common.exception.ErrorCode;
 import java.io.IOException;
+import java.util.Map;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -29,9 +30,16 @@ public class FrontendRedirector {
 	}
 
 	public void failure(HttpServletResponse response, ErrorCode errorCode) throws IOException {
-		response.sendRedirect(UriComponentsBuilder.fromUriString(appProperties.primaryFrontendUrl())
+		failure(response, errorCode, Map.of());
+	}
+
+	/** 실패 코드와 함께 화면 표시용 값을 싣는다. 이메일·토큰 같은 정보는 URL에 넣지 않는다. */
+	public void failure(HttpServletResponse response, ErrorCode errorCode, Map<String, String> extra)
+		throws IOException {
+		UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(appProperties.primaryFrontendUrl())
 			.path(appProperties.oauth2FailurePath())
-			.queryParam("error", errorCode.name())
-			.build().toUriString());
+			.queryParam("error", errorCode.name());
+		extra.forEach(builder::queryParam);
+		response.sendRedirect(builder.encode().build().toUriString());
 	}
 }

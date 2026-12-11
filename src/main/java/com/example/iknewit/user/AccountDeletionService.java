@@ -17,7 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 회원 탈퇴(명세 F-09 "계정 삭제"). 바로 지우지 않고 deleted_at을 찍어 유예(30일)에 들어간다.
  * - 본인 확인: 비밀번호가 있는 계정은 비밀번호, 없는 계정(구글)은 메일로 받은 6자리 코드. Access Token만으로는 탈퇴할 수 없다
- * - 탈퇴하면 바로 모든 기기에서 로그아웃(Refresh Token 삭제)되고 알림이 멈춘다(FCM 토큰 삭제). 학습 데이터는 유예 동안 남는다
+ * - 탈퇴하면 바로 모든 기기에서 로그아웃(Refresh Token 삭제)되고 알림이 멈춘다(FCM 토큰 삭제). 남은 메일 인증번호는 무효로
+ *   만든다(발송 제한 이력은 남긴다). 학습 데이터는 유예 동안 남는다
  * - 유예 중에는 로그인·가입 대신 복구를 안내하고(409 ACCOUNT_PENDING_DELETION), 유예가 끝나면 AccountPurgeScheduler가 지운다
  * 다른 API는 deleted_at이 있는 계정을 이미 401 TOKEN_INVALID로 거절하므로 남은 Access Token(최대 30분)으로도 쓸 수 없다.
  */
@@ -87,7 +88,7 @@ public class AccountDeletionService {
 		refreshTokenRepository.deleteAllByUserId(userId);
 		passwordResetTokenRepository.deleteAllByUserId(userId);
 		fcmTokenRepository.deleteAllByUserId(userId);
-		emailCodeService.deleteAll(user.getEmail());
+		emailCodeService.invalidateAll(user.getEmail());
 	}
 
 	private void confirmPassword(User user, String password, String clientIp) {

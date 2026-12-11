@@ -79,4 +79,9 @@ public class EmailCode {
 	void recordFailure() {
 		this.failedAttempts++;
 	}
+
+	// 맞은 코드를 다시 쓸 수 없게 만든다. 발송 이력(재발송 간격·시간당 횟수)은 남기려고 행은 지우지 않는다
+	void consume(Instant now) {
+		this.expiresAt = now;
+	}
 }

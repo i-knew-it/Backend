@@ -92,16 +92,18 @@ public class EmailCodeService {
 	}
 
 	/**
-	 * 코드를 확인하고 맞으면 소모한다(한 번만 쓸 수 있다). 틀리면 400 EMAIL_CODE_INVALID이고 틀린 횟수가 저장된다.
+	 * 코드를 확인하고 맞으면 소모한다(한 번만 쓸 수 있다. 행은 발송 이력 때문에 남기고 만료시킨다). 틀리면 400
+	 * EMAIL_CODE_INVALID이고 틀린 횟수가 저장된다.
 	 * 호출하는 쪽의 작업이 이 예외로 롤백돼도 틀린 횟수는 남아야 하므로 별도 트랜잭션에서 커밋한다(REQUIRES_NEW).
 	 * 그래서 맞은 코드는 호출하는 쪽이 이후에 실패해도 이미 소모된 상태다(다시 받아야 한다).
 	 * 없는 코드·만료·횟수 초과·불일치는 같은 오류로 구분하지 않는다.
 	 */
 	@Transactional(propagation = Propagation.REQUIRES_NEW, noRollbackFor = ApiException.class)
 	public void verify(String email, EmailCodePurpose purpose, String code) {
-		Instant now = Instant.now();
 		EmailCode row = repository.findForUpdate(email, purpose)
 			.orElseThrow(() -> new ApiException(ErrorCode.EMAIL_CODE_INVALID));
+		// 만료 판정 시각은 잠금을 얻은 뒤에 읽는다. 잠금을 기다리는 사이에 만료된 코드를 받아들이지 않기 위해서다
+		Instant now = Instant.now();
 		if (!row.getExpiresAt().isAfter(now) || row.getFailedAttempts() >= MAX_FAILED_ATTEMPTS) {
 			throw new ApiException(ErrorCode.EMAIL_CODE_INVALID);
 		}
@@ -109,13 +111,13 @@ public class EmailCodeService {
 			row.recordFailure();
 			throw new ApiException(ErrorCode.EMAIL_CODE_INVALID);
 		}
-		repository.delete(row);
+		row.consume(now);
 	}
 
-	// 탈퇴 처리·완전 삭제 때 그 이메일의 코드를 모두 지운다
+	// 탈퇴할 때 그 이메일의 남은 코드를 모두 무효로 만든다(발송 이력은 남긴다)
 	@Transactional
-	public void deleteAll(String email) {
-		repository.deleteAllByEmail(email);
+	public void invalidateAll(String email) {
+		repository.invalidateAllByEmail(email, Instant.now());
 	}
 
 	// 000000~999999, 앞자리 0 포함 6자리

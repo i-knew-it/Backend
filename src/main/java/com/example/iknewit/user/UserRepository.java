@@ -62,14 +62,46 @@ public interface UserRepository extends JpaRepository<User, String> {
 	Optional<User> findFirstByProviderAndProviderIdAndDeletedAtAfterOrderByDeletedAtDesc(AuthProvider provider,
 		String providerId, Instant cutoff);
 
-	/** 복구할 유예 계정의 행을 잠근다. 그사이 유예가 끝났거나(완전 삭제 대상) 이미 복구됐으면 비어 있다. */
+	/** 복구 전 확인에 쓰는 유예 계정 값. 엔티티가 아니라 값만 읽어, 뒤이은 잠금 조회가 항상 DB의 최신 행을 읽게 한다. */
+	interface PendingAccount {
+
+		String getId();
+
+		String getPasswordHash();
+
+		Instant getDeletedAt();
+	}
+
+	/** 이메일의 탈퇴 유예 계정(가장 최근 탈퇴). 잠그지 않는다. */
+	@Query("select u.id as id, u.passwordHash as passwordHash, u.deletedAt as deletedAt from User u "
+		+ "where u.email = :email and u.deletedAt > :cutoff order by u.deletedAt desc")
+	List<PendingAccount> findPendingAccounts(@Param("email") String email, @Param("cutoff") Instant cutoff,
+		Pageable pageable);
+
+	/** 탈퇴 여부와 상관없이 사용자 행을 잠그고 읽는다(복구가 잠근 뒤 최신 상태로 다시 확인하는 데 쓴다). */
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
-	@Query("select u from User u where u.id = :id and u.deletedAt > :cutoff")
-	Optional<User> findPendingDeletionForUpdate(@Param("id") String id, @Param("cutoff") Instant cutoff);
+	@Query("select u from User u where u.id = :id")
+	Optional<User> findAnyByIdForUpdate(@Param("id") String id);
+
+	/** 완전 삭제 대상 한 건(키셋 정렬 기준). */
+	interface PurgeTarget {
+
+		String getId();
+
+		Instant getDeletedAt();
+	}
 
 	/** 유예가 끝나 완전히 지울 계정(삭제 시각이 cutoff 이전), 오래된 순. */
-	@Query("select u.id from User u where u.deletedAt < :cutoff order by u.deletedAt asc")
-	List<String> findPurgeTargets(@Param("cutoff") Instant cutoff, Pageable pageable);
+	@Query("select u.id as id, u.deletedAt as deletedAt from User u where u.deletedAt < :cutoff "
+		+ "order by u.deletedAt asc, u.id asc")
+	List<PurgeTarget> findPurgeTargets(@Param("cutoff") Instant cutoff, Pageable pageable);
+
+	/** (afterDeletedAt, afterId) 다음부터의 완전 삭제 대상(키셋). */
+	@Query("select u.id as id, u.deletedAt as deletedAt from User u where u.deletedAt < :cutoff "
+		+ "and (u.deletedAt > :afterDeletedAt or (u.deletedAt = :afterDeletedAt and u.id > :afterId)) "
+		+ "order by u.deletedAt asc, u.id asc")
+	List<PurgeTarget> findPurgeTargetsAfter(@Param("cutoff") Instant cutoff,
+		@Param("afterDeletedAt") Instant afterDeletedAt, @Param("afterId") String afterId, Pageable pageable);
 
 	/** 완전 삭제 직전에 대상 행을 잠그고 다시 확인한다(그사이 복구됐으면 비어 있다). */
 	@Lock(LockModeType.PESSIMISTIC_WRITE)

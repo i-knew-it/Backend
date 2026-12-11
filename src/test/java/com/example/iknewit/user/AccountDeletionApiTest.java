@@ -182,7 +182,10 @@ class AccountDeletionApiTest {
 	void 유예_중인_계정으로_로그인하면_비밀번호가_맞을_때만_409와_복구_기한을_알려준다() throws Exception {
 		User user = emailUser();
 		deleteMe(user, "{\"password\":\"" + PASSWORD + "\"}").andExpect(status().isNoContent());
-		String until = deletionPolicy.restorableUntil(userRepository.findById(user.getId()).orElseThrow()).toString();
+		User deleted = userRepository.findById(user.getId()).orElseThrow();
+		// 날짜만이 아니라 시각과 시간대까지 알려준다(날짜만 보면 그날 오후에 시도했다가 이미 지나 실패할 수 있다)
+		String until = deletionPolicy.describeDeadline(deleted.getDeletedAt(), deleted.getTimezone());
+		assertThat(until).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} \\(Asia/Seoul\\)");
 
 		login(user.getEmail(), PASSWORD)
 			.andExpect(status().isConflict())
@@ -274,9 +277,9 @@ class AccountDeletionApiTest {
 
 		restore("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(user.getEmail(), PASSWORD))
 			.andExpect(status().isOk())
-			.andExpect(jsonPath("$.user.nickname").value(org.hamcrest.Matchers.startsWith(
-				nickname.length() > 16 ? nickname.substring(0, 16) : nickname)))
-			.andExpect(jsonPath("$.user.nickname").value(org.hamcrest.Matchers.not(nickname)));
+			// 원래 닉네임(20자를 넘지 않게 앞부분) 바로 뒤에 숫자 4자리가 붙는다
+			.andExpect(jsonPath("$.user.nickname").value(org.hamcrest.Matchers.matchesPattern(
+				java.util.regex.Pattern.quote(nickname.length() > 16 ? nickname.substring(0, 16) : nickname) + "\\d{4}")));
 	}
 
 	// ---------- 완전 삭제 ----------
@@ -302,7 +305,8 @@ class AccountDeletionApiTest {
 		assertThat(count("select count(*) from users where id = ?", user.getId())).isOne();
 
 		deletedAgo(user, Duration.ofDays(31));
-		assertThat(purgeService.findTargets(deletionPolicy.cutoff(now), 100000)).contains(user.getId());
+		assertThat(purgeService.findTargets(deletionPolicy.cutoff(now), 100000))
+			.extracting(UserRepository.PurgeTarget::getId).contains(user.getId());
 		assertThat(purgeService.purge(user.getId(), deletionPolicy.cutoff(now))).isTrue();
 
 		assertThat(count("select count(*) from users where id = ?", user.getId())).isZero();
@@ -322,8 +326,8 @@ class AccountDeletionApiTest {
 		deletedAgo(pending, Duration.ofDays(29));
 		Instant cutoff = deletionPolicy.cutoff(Instant.now());
 
-		List<String> targets = purgeService.findTargets(cutoff, 100000);
-		assertThat(targets).doesNotContain(active.getId(), pending.getId());
+		assertThat(purgeService.findTargets(cutoff, 100000)).extracting(UserRepository.PurgeTarget::getId)
+			.doesNotContain(active.getId(), pending.getId());
 		assertThat(purgeService.purge(active.getId(), cutoff)).isFalse();
 		assertThat(purgeService.purge(pending.getId(), cutoff)).isFalse();
 		assertThat(count("select count(*) from users where id in (?, ?)", active.getId(), pending.getId())).isEqualTo(2);
