@@ -41,6 +41,8 @@ class AuthControllerTest {
 	MockMvc mockMvc;
 	@Autowired
 	JwtProperties jwtProperties;
+	@Autowired
+	JwtProvider jwtProvider;
 	@PersistenceContext
 	EntityManager em;
 
@@ -48,9 +50,11 @@ class AuthControllerTest {
 		return "test-" + UUID.randomUUID() + "@example.com";
 	}
 
+	// 가입은 이메일 인증을 마친 토큰이 있어야 하므로, 인증 흐름(EmailVerificationFlowTest에서 검증)을 건너뛰고 토큰을 바로 만든다
 	private String signupBody(String email, String password, String passwordConfirm, String nickname) {
 		return "{\"email\":\"" + email + "\",\"password\":\"" + password + "\",\"passwordConfirm\":\""
-			+ passwordConfirm + "\",\"nickname\":\"" + nickname + "\"}";
+			+ passwordConfirm + "\",\"nickname\":\"" + nickname + "\",\"verificationToken\":\""
+			+ jwtProvider.createEmailVerificationToken(com.example.iknewit.user.Emails.normalize(email), java.time.Duration.ofMinutes(30)) + "\"}";
 	}
 
 	// 닉네임은 유일해야 하므로 가입마다 다른 닉네임을 쓴다(테스트 클래스마다 새 인스턴스라 lastNickname은 이 테스트의 마지막 가입 값이다)

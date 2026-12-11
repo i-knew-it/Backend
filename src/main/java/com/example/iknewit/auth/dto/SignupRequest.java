@@ -22,6 +22,11 @@ public record SignupRequest(
 
 	@NotBlank(message = "닉네임을 입력해주세요.")
 	@Pattern(regexp = Nickname.REGEX, message = Nickname.MESSAGE)
-	String nickname
+	String nickname,
+
+	// POST /auth/verify-email로 받은 이메일 인증 토큰. 없거나 만료·위조됐거나 email과 다르면 400 EMAIL_VERIFICATION_REQUIRED
+	// (형식 검증 대신 서비스에서 확인해 어떤 경우든 같은 에러 코드로 내려준다)
+	@Size(max = 2048, message = "이메일 인증 토큰이 올바르지 않습니다.")
+	String verificationToken
 ) {
 }

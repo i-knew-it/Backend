@@ -1,6 +1,7 @@
 package com.example.iknewit.auth;
 
 import com.example.iknewit.auth.dto.AuthResponse;
+import com.example.iknewit.auth.dto.EmailVerificationCodeRequest;
 import com.example.iknewit.auth.dto.ForgotPasswordRequest;
 import com.example.iknewit.auth.dto.LoginRequest;
 import com.example.iknewit.auth.dto.NicknameCheckResponse;
@@ -9,6 +10,8 @@ import com.example.iknewit.auth.dto.RestoreAccountRequest;
 import com.example.iknewit.auth.dto.RestoreCodeRequest;
 import com.example.iknewit.auth.dto.SignupRequest;
 import com.example.iknewit.auth.dto.TokenResponse;
+import com.example.iknewit.auth.dto.VerifyEmailRequest;
+import com.example.iknewit.auth.dto.VerifyEmailResponse;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -39,23 +42,59 @@ public class AuthController {
 	private final AuthService authService;
 	private final PasswordResetService passwordResetService;
 	private final AccountRestoreService restoreService;
+	private final SignupVerificationService signupVerification;
 	private final RefreshCookieFactory cookieFactory;
 
 	public AuthController(AuthService authService, PasswordResetService passwordResetService,
-		AccountRestoreService restoreService, RefreshCookieFactory cookieFactory) {
+		AccountRestoreService restoreService, SignupVerificationService signupVerification,
+		RefreshCookieFactory cookieFactory) {
 		this.authService = authService;
 		this.passwordResetService = passwordResetService;
 		this.restoreService = restoreService;
+		this.signupVerification = signupVerification;
 		this.cookieFactory = cookieFactory;
+	}
+
+	@Operation(summary = "가입 이메일 인증번호 받기",
+		description = "가입 전에 이메일로 6자리 인증번호를 보냅니다(10분 유효). 같은 이메일은 60초가 지나야 다시 받을 수 있고 "
+			+ "1시간에 5번까지입니다. 새로 받으면 이전 번호는 쓸 수 없습니다.")
+	@ApiResponse(responseCode = "204", description = "발송 요청 완료 (메일은 비동기로 발송)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 이메일 형식 오류")
+	@ApiResponse(responseCode = "409", description = "EMAIL_ALREADY_EXISTS(이미 가입된 이메일) 또는 "
+		+ "ACCOUNT_PENDING_DELETION(탈퇴 유예 중인 이메일, 복구 안내)")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 재발송 간격·시간당 횟수 또는 IP 시도 횟수 초과 (Retry-After 헤더)")
+	@PostMapping("/verify-email/code")
+	public ResponseEntity<Void> sendVerificationCode(@Valid @RequestBody EmailVerificationCodeRequest request,
+		HttpServletRequest http) {
+		signupVerification.sendCode(request.email(), http.getRemoteAddr());
+		return ResponseEntity.noContent().build();
+	}
+
+	@Operation(summary = "가입 이메일 인증번호 확인",
+		description = "메일로 받은 인증번호가 맞으면 가입용 인증 토큰(verificationToken)을 줍니다. 이 토큰을 회원가입 요청에 "
+			+ "그대로 실어 보내야 가입됩니다(expiresInSeconds 동안 유효, 기본 30분). 번호는 확인과 함께 소모되고, "
+			+ "5번 틀리면 그 번호는 쓸 수 없어 새로 받아야 합니다.")
+	@ApiResponse(responseCode = "200", description = "인증 완료",
+		content = @Content(schema = @Schema(implementation = VerifyEmailResponse.class)))
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 요청 값 오류 / EMAIL_CODE_INVALID: 인증번호가 틀림·만료·없음")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 같은 IP의 시도 횟수 초과 (Retry-After 헤더)")
+	@PostMapping("/verify-email")
+	public VerifyEmailResponse verifyEmail(@Valid @RequestBody VerifyEmailRequest request, HttpServletRequest http) {
+		SignupVerificationService.VerifiedEmail verified =
+			signupVerification.verify(request.email(), request.code(), http.getRemoteAddr());
+		return new VerifyEmailResponse(verified.token(), verified.expiresInSeconds());
 	}
 
 	@Operation(summary = "이메일 회원가입",
 		description = "Access Token은 본문으로, Refresh Token은 HttpOnly 쿠키(Set-Cookie)로 내려갑니다. "
 			+ "본문의 user.onboardingCompleted는 가입 직후라 항상 false입니다. "
-			+ "비밀번호는 8~72자이며 영문 대문자·소문자·숫자·특수문자를 각각 1개 이상 포함해야 합니다.")
+			+ "비밀번호는 8~72자이며 영문 대문자·소문자·숫자·특수문자를 각각 1개 이상 포함해야 합니다. "
+			+ "먼저 이메일 인증(POST /auth/verify-email)을 마치고 받은 verificationToken을 함께 보내야 합니다.")
 	@ApiResponse(responseCode = "201", description = "가입 성공")
-	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 요청 값 오류(비밀번호 규칙, 비밀번호 확인 불일치, 닉네임 규칙 등)")
-	@ApiResponse(responseCode = "409", description = "EMAIL_ALREADY_EXISTS(이미 가입된 이메일) 또는 NICKNAME_ALREADY_EXISTS(이미 사용 중인 닉네임)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 요청 값 오류(비밀번호 규칙, 비밀번호 확인 불일치, 닉네임 규칙 등) / "
+		+ "EMAIL_VERIFICATION_REQUIRED: 이메일 인증 토큰이 없음·만료·위조·가입 이메일과 다름")
+	@ApiResponse(responseCode = "409", description = "EMAIL_ALREADY_EXISTS(이미 가입된 이메일), NICKNAME_ALREADY_EXISTS(이미 사용 중인 닉네임) "
+		+ "또는 ACCOUNT_PENDING_DELETION(탈퇴 유예 중인 이메일)")
 	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 같은 IP의 시도 횟수 초과 (Retry-After 헤더)")
 	@PostMapping("/signup")
 	public ResponseEntity<AuthResponse> signup(@Valid @RequestBody SignupRequest request, HttpServletRequest http) {

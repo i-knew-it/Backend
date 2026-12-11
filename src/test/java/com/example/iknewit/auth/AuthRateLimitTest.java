@@ -26,6 +26,8 @@ class AuthRateLimitTest {
 
 	@Autowired
 	MockMvc mockMvc;
+	@Autowired
+	com.example.iknewit.auth.jwt.JwtProvider jwtProvider;
 
 	private String uniqueEmail() {
 		return "rl-" + UUID.randomUUID() + "@example.com";
@@ -45,7 +47,8 @@ class AuthRateLimitTest {
 			return request;
 		}).contentType(MediaType.APPLICATION_JSON)
 			.content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\",\"passwordConfirm\":\""
-				+ PASSWORD + "\",\"nickname\":\"테스터\"}")).andReturn();
+				+ PASSWORD + "\",\"nickname\":\"테스터\",\"verificationToken\":\""
+				+ jwtProvider.createEmailVerificationToken(com.example.iknewit.user.Emails.normalize(email), java.time.Duration.ofMinutes(30)) + "\"}")).andReturn();
 	}
 
 	private String errorCodeOf(MvcResult result) throws Exception {

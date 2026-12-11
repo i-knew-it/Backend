@@ -204,8 +204,9 @@ class AccountDeletionApiTest {
 		deleteMe(user, "{\"password\":\"" + PASSWORD + "\"}").andExpect(status().isNoContent());
 
 		mockMvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON).content("""
-				{"email":"%s","password":"%s","passwordConfirm":"%s","nickname":"%s"}"""
-				.formatted(user.getEmail(), PASSWORD, PASSWORD, TestNicknames.unique("재가입"))))
+				{"email":"%s","password":"%s","passwordConfirm":"%s","nickname":"%s","verificationToken":"%s"}"""
+				.formatted(user.getEmail(), PASSWORD, PASSWORD, TestNicknames.unique("재가입"),
+					jwtProvider.createEmailVerificationToken(user.getEmail(), java.time.Duration.ofMinutes(30)))))
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("ACCOUNT_PENDING_DELETION"));
 	}
