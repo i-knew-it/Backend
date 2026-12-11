@@ -33,12 +33,14 @@ public class AuthService {
 	private final JwtProperties jwtProperties;
 	private final AuthRateLimiter rateLimiter;
 	private final AccountDeletionPolicy deletionPolicy;
+	private final SignupVerificationService signupVerification;
 	// 존재하지 않는 이메일로 로그인할 때도 같은 시간이 걸리도록 비교에 쓰는 더미 해시 (이메일 존재 여부 노출 방지)
 	private final String dummyPasswordHash;
 
 	public AuthService(UserRepository userRepository, RefreshTokenRepository refreshTokenRepository,
 		PasswordEncoder passwordEncoder, JwtProvider jwtProvider, JwtProperties jwtProperties,
-		AuthRateLimiter rateLimiter, AccountDeletionPolicy deletionPolicy) {
+		AuthRateLimiter rateLimiter, AccountDeletionPolicy deletionPolicy,
+		SignupVerificationService signupVerification) {
 		this.userRepository = userRepository;
 		this.refreshTokenRepository = refreshTokenRepository;
 		this.passwordEncoder = passwordEncoder;
@@ -46,6 +48,7 @@ public class AuthService {
 		this.jwtProperties = jwtProperties;
 		this.rateLimiter = rateLimiter;
 		this.deletionPolicy = deletionPolicy;
+		this.signupVerification = signupVerification;
 		this.dummyPasswordHash = passwordEncoder.encode("dummy-password-for-timing");
 	}
 
@@ -55,6 +58,9 @@ public class AuthService {
 		PasswordPolicy.requireConfirmed(request.password(), request.passwordConfirm());
 		PasswordPolicy.requireWithinBcryptLimit(request.password());
 		String email = Emails.normalize(request.email());
+		// 가입 전 이메일 인증(POST /auth/verify-email)을 마친 이메일만 가입할 수 있다. 중복 검사보다 먼저 해서
+		// 인증하지 않은 사람에게는 가입 여부를 알려주지 않는다
+		signupVerification.requireVerified(request.verificationToken(), email);
 		if (userRepository.existsByEmailAndDeletedAtIsNull(email)) {
 			throw new ApiException(ErrorCode.EMAIL_ALREADY_EXISTS);
 		}

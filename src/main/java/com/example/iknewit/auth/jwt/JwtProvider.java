@@ -64,6 +64,16 @@ public class JwtProvider {
 		}
 	}
 
+	/** 가입 전 이메일 인증을 마쳤다는 증명 토큰. 가입 요청에 실어 보내며, 다른 용도(Access·Refresh)로는 쓸 수 없다 */
+	public String createEmailVerificationToken(String email, Duration lifetime) {
+		return build(email, TokenType.EMAIL_VERIFICATION, lifetime).token();
+	}
+
+	/** 이메일 인증 토큰의 이메일. 만료면 TOKEN_EXPIRED, 위조·형식 오류·용도 불일치면 TOKEN_INVALID */
+	public String parseVerifiedEmail(String token) {
+		return parseUserId(token, TokenType.EMAIL_VERIFICATION);
+	}
+
 	private IssuedToken build(String userId, TokenType type, Duration lifetime) {
 		Instant now = Instant.now();
 		Instant expiresAt = now.plus(lifetime);

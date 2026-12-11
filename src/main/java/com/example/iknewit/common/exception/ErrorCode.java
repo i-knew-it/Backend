@@ -44,6 +44,8 @@ public enum ErrorCode {
 	// AI 호출이 실패하면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 된다
 	AI_CHAT_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "AI 응답을 가져오지 못했습니다. 잠시 후 다시 시도해주세요."),
 	// 메일 확인 코드: 없음·만료·5회 초과·불일치를 구분하지 않는다
+	// 가입에 이메일 인증 토큰이 없거나 만료·위조됐거나 가입 이메일과 다름(구분하지 않음, 다시 인증해야 함)
+	EMAIL_VERIFICATION_REQUIRED(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다. 인증번호를 받아 이메일을 인증해주세요."),
 	EMAIL_CODE_INVALID(HttpStatus.BAD_REQUEST, "인증번호가 올바르지 않거나 만료되었습니다. 인증번호를 다시 받아주세요."),
 	// 로그인한 상태에서 비밀번호로 본인을 확인할 때(탈퇴) 틀린 경우. 401이 아닌 이유: 프론트가 401을 토큰 만료로 보고
 	// 갱신·로그아웃 처리하지 않도록

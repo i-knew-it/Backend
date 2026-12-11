@@ -38,11 +38,15 @@ class ProxyDeployConfigTest {
 	@Autowired
 	MockMvc mockMvc;
 	@Autowired
+	com.example.iknewit.auth.jwt.JwtProvider jwtProvider;
+	@Autowired
 	ClientRegistrationRepository clientRegistrations;
 
 	private MvcResult signup() throws Exception {
-		String body = "{\"email\":\"proxy-" + UUID.randomUUID() + "@example.com\",\"password\":\"Test1234!aB\","
-			+ "\"passwordConfirm\":\"Test1234!aB\",\"nickname\":\"proxy\"}";
+		String email = "proxy-" + UUID.randomUUID() + "@example.com";
+		String body = "{\"email\":\"" + email + "\",\"password\":\"Test1234!aB\","
+			+ "\"passwordConfirm\":\"Test1234!aB\",\"nickname\":\"proxy\",\"verificationToken\":\""
+			+ jwtProvider.createEmailVerificationToken(com.example.iknewit.user.Emails.normalize(email), java.time.Duration.ofMinutes(30)) + "\"}";
 		return mockMvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
 	}
 
