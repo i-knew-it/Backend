@@ -37,7 +37,7 @@ public class UserController {
 		return userService.getMe(userId);
 	}
 
-	@Operation(summary = "내 학습 설정 조회", description = "고른 분야와 분야별 수준을 고른 순서대로 내려줍니다. 알림 설정은 /notifications/settings입니다.")
+	@Operation(summary = "내 학습 설정 조회", description = "고른 분야와 분야별 수준을 고른 순서대로 내려줍니다(처음 추가한 분야가 앞). 알림 설정은 /notifications/settings입니다.")
 	@ApiResponse(responseCode = "200", description = "조회 성공")
 	@ApiResponse(responseCode = "403", description = "ONBOARDING_REQUIRED(온보딩 미완료)")
 	@GetMapping("/me/settings")
@@ -48,7 +48,7 @@ public class UserController {
 	@Operation(summary = "내 학습 설정 변경",
 		description = "보낸 항목만 바꿉니다. fields를 보내면 분야 목록 전체를 그 목록으로 바꿉니다(추가·제거·수준 변경). "
 			+ "검증은 온보딩과 같습니다(1개 이상, 13개 분야, 중복 없음). 오늘의 질문이 이미 정해졌으면 그 질문은 그대로이고 "
-			+ "다음 질문부터 적용됩니다. 타임존은 바꿀 수 없습니다.")
+			+ "다음 질문부터 적용됩니다. 기존 분야는 처음 고른 순서를 유지하고(요청에서 순서를 바꿔도 그대로), 새 분야는 요청 순서대로 뒤에 붙습니다. 타임존은 바꿀 수 없습니다.")
 	@ApiResponse(responseCode = "200", description = "변경 성공 (바뀐 뒤의 설정)")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(빈 목록, 지원하지 않는 분야, 중복, 수준 누락)")
 	@ApiResponse(responseCode = "403", description = "ONBOARDING_REQUIRED(온보딩 미완료)")

@@ -150,6 +150,32 @@ class UserSettingsApiTest {
 	}
 
 	@Test
+	void 순서를_바꿔_보내도_기존_분야는_처음_고른_순서를_유지하고_새_분야는_뒤에_붙는다() throws Exception {
+		User user = onboardedUser(fields("OS", LevelType.BEGINNER, "Java", LevelType.BEGINNER));
+
+		// 요청 순서: Spring(새) → Java → React(새) → OS
+		patchSettings(user, """
+			{"fields":[
+			  {"conceptTag":"Spring","level":"BEGINNER"},
+			  {"conceptTag":"Java","level":"BEGINNER"},
+			  {"conceptTag":"React","level":"BEGINNER"},
+			  {"conceptTag":"OS","level":"BEGINNER"}]}""")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.fields[0].conceptTag").value("OS"))
+			.andExpect(jsonPath("$.fields[1].conceptTag").value("Java"))
+			.andExpect(jsonPath("$.fields[2].conceptTag").value("Spring"))
+			.andExpect(jsonPath("$.fields[3].conceptTag").value("React"));
+
+		// 다시 조회해도 같은 순서다
+		getSettings(user)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.fields[0].conceptTag").value("OS"))
+			.andExpect(jsonPath("$.fields[1].conceptTag").value("Java"))
+			.andExpect(jsonPath("$.fields[2].conceptTag").value("Spring"))
+			.andExpect(jsonPath("$.fields[3].conceptTag").value("React"));
+	}
+
+	@Test
 	void fields를_보내지_않으면_아무것도_바꾸지_않는다() throws Exception {
 		User user = onboardedUser(fields("OS", LevelType.BEGINNER, "DB", LevelType.INTERMEDIATE));
 
