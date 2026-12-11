@@ -51,4 +51,9 @@ public class UserLevel extends BaseTimeEntity {
 		this.conceptTag = conceptTag;
 		this.level = level;
 	}
+
+	// 설정 변경에서 분야는 그대로 두고 수준만 바꿀 때 쓴다
+	public void changeLevel(LevelType level) {
+		this.level = level;
+	}
 }
