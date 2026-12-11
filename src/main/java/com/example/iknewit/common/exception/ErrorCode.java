@@ -43,6 +43,13 @@ public enum ErrorCode {
 	CHAT_CONFLICT(HttpStatus.CONFLICT, "다른 요청이 먼저 처리되었습니다. 대화를 새로고침한 뒤 다시 시도해주세요."),
 	// AI 호출이 실패하면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 된다
 	AI_CHAT_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "AI 응답을 가져오지 못했습니다. 잠시 후 다시 시도해주세요."),
+	// 메일 확인 코드: 없음·만료·5회 초과·불일치를 구분하지 않는다
+	EMAIL_CODE_INVALID(HttpStatus.BAD_REQUEST, "인증번호가 올바르지 않거나 만료되었습니다. 인증번호를 다시 받아주세요."),
+	// 로그인한 상태에서 비밀번호로 본인을 확인할 때(탈퇴) 틀린 경우. 401이 아닌 이유: 프론트가 401을 토큰 만료로 보고
+	// 갱신·로그아웃 처리하지 않도록
+	INVALID_PASSWORD(HttpStatus.BAD_REQUEST, "비밀번호가 올바르지 않습니다."),
+	// 탈퇴 유예(30일) 중인 계정. 메시지에 복구할 수 있는 마지막 날짜를 넣어 내려준다
+	ACCOUNT_PENDING_DELETION(HttpStatus.CONFLICT, "탈퇴 처리 중인 계정입니다. 복구할 수 있습니다."),
 	// 소셜 로그인 (프론트로 리다이렉트할 때 error 쿼리 값으로 사용)
 	EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "인증되지 않은 이메일 계정은 사용할 수 없습니다."),
 	OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했습니다. 다시 시도해주세요.");
