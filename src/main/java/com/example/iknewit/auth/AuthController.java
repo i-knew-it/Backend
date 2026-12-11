@@ -5,6 +5,8 @@ import com.example.iknewit.auth.dto.ForgotPasswordRequest;
 import com.example.iknewit.auth.dto.LoginRequest;
 import com.example.iknewit.auth.dto.NicknameCheckResponse;
 import com.example.iknewit.auth.dto.ResetPasswordRequest;
+import com.example.iknewit.auth.dto.RestoreAccountRequest;
+import com.example.iknewit.auth.dto.RestoreCodeRequest;
 import com.example.iknewit.auth.dto.SignupRequest;
 import com.example.iknewit.auth.dto.TokenResponse;
 import com.example.iknewit.common.exception.ApiException;
@@ -36,12 +38,14 @@ public class AuthController {
 
 	private final AuthService authService;
 	private final PasswordResetService passwordResetService;
+	private final AccountRestoreService restoreService;
 	private final RefreshCookieFactory cookieFactory;
 
 	public AuthController(AuthService authService, PasswordResetService passwordResetService,
-		RefreshCookieFactory cookieFactory) {
+		AccountRestoreService restoreService, RefreshCookieFactory cookieFactory) {
 		this.authService = authService;
 		this.passwordResetService = passwordResetService;
+		this.restoreService = restoreService;
 		this.cookieFactory = cookieFactory;
 	}
 
@@ -131,6 +135,34 @@ public class AuthController {
 		HttpServletRequest http) {
 		passwordResetService.requestReset(request, http.getRemoteAddr());
 		return ResponseEntity.ok().build();
+	}
+
+	@Operation(summary = "계정 복구 인증번호 받기",
+		description = "탈퇴 처리 중(30일 유예)인 구글 계정을 복구할 때 이메일로 6자리 인증번호를 보냅니다(10분 유효). "
+			+ "가입·탈퇴 여부를 알려주지 않기 위해 결과와 상관없이 항상 204입니다(유예 중인 비밀번호 없는 계정일 때만 실제 발송). "
+			+ "비밀번호로 가입한 계정은 인증번호 없이 비밀번호로 복구합니다.")
+	@ApiResponse(responseCode = "204", description = "요청 접수")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS(IP당 분당 20회 초과)")
+	@PostMapping("/account/restore/code")
+	public ResponseEntity<Void> sendRestoreCode(@Valid @RequestBody RestoreCodeRequest request,
+		HttpServletRequest http) {
+		restoreService.sendRestoreCode(request, http.getRemoteAddr());
+		return ResponseEntity.noContent().build();
+	}
+
+	@Operation(summary = "탈퇴 처리 중인 계정 복구",
+		description = "로그인(또는 구글 로그인)에서 ACCOUNT_PENDING_DELETION을 받은 계정을 30일 안에 복구하고 바로 로그인시킵니다. "
+			+ "비밀번호로 가입한 계정은 {email, password}, 구글 계정은 {email, code}(메일로 받은 인증번호)를 보냅니다. "
+			+ "응답은 로그인과 같습니다(Access Token + Refresh 쿠키). 유예 중에 다른 사람이 같은 닉네임을 쓰게 됐으면 "
+			+ "뒤에 숫자를 붙인 닉네임으로 복구됩니다.")
+	@ApiResponse(responseCode = "200", description = "복구 및 로그인 성공")
+	@ApiResponse(responseCode = "400", description = "EMAIL_CODE_INVALID(인증번호 오답·만료), VALIDATION_ERROR(비밀번호·인증번호 둘 다 없음)")
+	@ApiResponse(responseCode = "401", description = "INVALID_CREDENTIALS(유예 중인 계정이 없거나 비밀번호 불일치)")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS(로그인과 같은 시도 제한)")
+	@PostMapping("/account/restore")
+	public ResponseEntity<AuthResponse> restoreAccount(@Valid @RequestBody RestoreAccountRequest request,
+		HttpServletRequest http) {
+		return withRefreshCookie(HttpStatus.OK, restoreService.restore(request, http.getRemoteAddr()));
 	}
 
 	@Operation(summary = "비밀번호 재설정",

@@ -60,6 +60,11 @@ public class User extends BaseSoftDeleteEntity {
 		this.passwordHash = passwordHash;
 	}
 
+	// 탈퇴 유예 중에 다른 사람이 같은 닉네임을 가져간 계정을 복구할 때 겹치지 않는 닉네임으로 바꾼다
+	public void changeNickname(String nickname) {
+		this.nickname = nickname;
+	}
+
 	// 온보딩 완료 처리. 타임존이 함께 오면 사용자 타임존을 바꾼다(null이면 유지)
 	public void completeOnboarding(String timezone) {
 		this.onboardingCompleted = true;

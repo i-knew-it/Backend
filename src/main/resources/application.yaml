@@ -135,6 +135,14 @@ firebase:
   # 알림 발송을 끈 채로 기동한다(로컬 개발·테스트). 파일 자체는 저장소에 넣지 않는다
   credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
 
+account:
+  deletion:
+    # 탈퇴 후 복구할 수 있는 기간. 지나면 완전 삭제 스케줄러가 모든 학습 데이터를 지운다
+    grace-period: P30D
+  purge:
+    # 유예가 끝난 계정을 지우는 시각 (Asia/Seoul). 테스트에서는 "-"로 끈다(build.gradle)
+    cron: "0 0 4 * * *"
+
 notification:
   scheduler:
     # 알림 시각이 된 사용자를 찾는 작업의 실행 주기 (ISO-8601)

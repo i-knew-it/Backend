@@ -10,12 +10,14 @@ import com.example.iknewit.auth.jwt.TokenType;
 import com.example.iknewit.auth.ratelimit.AuthRateLimiter;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.user.AccountDeletionPolicy;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.Emails;
 import com.example.iknewit.user.Nickname;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
 import java.time.Instant;
+import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -30,18 +32,20 @@ public class AuthService {
 	private final JwtProvider jwtProvider;
 	private final JwtProperties jwtProperties;
 	private final AuthRateLimiter rateLimiter;
+	private final AccountDeletionPolicy deletionPolicy;
 	// 존재하지 않는 이메일로 로그인할 때도 같은 시간이 걸리도록 비교에 쓰는 더미 해시 (이메일 존재 여부 노출 방지)
 	private final String dummyPasswordHash;
 
 	public AuthService(UserRepository userRepository, RefreshTokenRepository refreshTokenRepository,
 		PasswordEncoder passwordEncoder, JwtProvider jwtProvider, JwtProperties jwtProperties,
-		AuthRateLimiter rateLimiter) {
+		AuthRateLimiter rateLimiter, AccountDeletionPolicy deletionPolicy) {
 		this.userRepository = userRepository;
 		this.refreshTokenRepository = refreshTokenRepository;
 		this.passwordEncoder = passwordEncoder;
 		this.jwtProvider = jwtProvider;
 		this.jwtProperties = jwtProperties;
 		this.rateLimiter = rateLimiter;
+		this.deletionPolicy = deletionPolicy;
 		this.dummyPasswordHash = passwordEncoder.encode("dummy-password-for-timing");
 	}
 
@@ -53,6 +57,11 @@ public class AuthService {
 		String email = Emails.normalize(request.email());
 		if (userRepository.existsByEmailAndDeletedAtIsNull(email)) {
 			throw new ApiException(ErrorCode.EMAIL_ALREADY_EXISTS);
+		}
+		// 탈퇴 유예 중인 계정의 이메일로는 새로 가입할 수 없다(그 계정을 복구할 수 있어야 하므로). 복구를 안내한다
+		Optional<User> pending = findPendingDeletion(email);
+		if (pending.isPresent()) {
+			throw deletionPolicy.pendingDeletion(pending.get());
 		}
 		if (userRepository.existsActiveByNickname(request.nickname())) {
 			throw new ApiException(ErrorCode.NICKNAME_ALREADY_EXISTS);
@@ -88,7 +97,7 @@ public class AuthService {
 	}
 
 	// 원인 예외의 메시지에 위반한 인덱스 이름이 들어 있다(PostgreSQL: duplicate key value violates unique constraint "...")
-	private static boolean violatesNicknameIndex(Throwable error) {
+	static boolean violatesNicknameIndex(Throwable error) {
 		for (Throwable current = error; current != null; current = current.getCause()) {
 			if (current.getMessage() != null && current.getMessage().contains("uq_users_nickname_active")) {
 				return true;
@@ -107,10 +116,18 @@ public class AuthService {
 		// 1단계: 잠금 없이 비밀번호를 확인한다. 틀린 요청은 여기서 끝나므로 잠금을 잡지 않는다
 		// (오답 로그인을 반복해서 남의 계정의 정상 로그인·재설정을 막거나 DB 커넥션을 붙잡는 것을 방지).
 		// 소셜 전용 계정(해시 없음)과 가입되지 않은 이메일은 더미 해시로 비교해 응답 시간과 결과가 같다
-		String storedHash = userRepository.findPasswordHashByEmail(email).orElse(null);
+		// 활성 계정이 없으면 탈퇴 유예 중인 계정의 해시와 비교한다. 비교는 어느 경우든 한 번만 해서, 응답 시간으로
+		// 유예 중인 계정이 있는지 드러나지 않게 한다. 유예 중인 계정은 비밀번호가 맞을 때만 409로 알려 준다
+		Optional<String> activeHash = userRepository.findPasswordHashByEmail(email);
+		User pending = activeHash.isPresent() ? null : findPendingDeletion(email).orElse(null);
+		String storedHash = activeHash.orElse(pending != null ? pending.getPasswordHash() : null);
 		boolean matches = passwordEncoder.matches(request.password(), storedHash != null ? storedHash : dummyPasswordHash);
 		if (storedHash == null || !matches) {
 			throw failLogin(clientIp, email);
+		}
+		if (pending != null) {
+			rateLimiter.recordSuccess(clientIp, email);
+			throw deletionPolicy.pendingDeletion(pending);
 		}
 
 		// 2단계: 맞은 요청만 사용자 행을 잠그고 최신 해시로 다시 확인한 뒤 같은 트랜잭션에서 세션을 만든다.
@@ -124,6 +141,11 @@ public class AuthService {
 		}
 		rateLimiter.recordSuccess(clientIp, email);
 		return startSession(user);
+	}
+
+	private Optional<User> findPendingDeletion(String email) {
+		return userRepository.findFirstByEmailAndDeletedAtAfterOrderByDeletedAtDesc(email,
+			deletionPolicy.cutoff(Instant.now()));
 	}
 
 	private ApiException failLogin(String clientIp, String email) {

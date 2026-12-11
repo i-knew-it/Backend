@@ -4,10 +4,13 @@ import com.example.iknewit.auth.AuthResult;
 import com.example.iknewit.auth.AuthService;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.user.AccountDeletionPolicy;
 import com.example.iknewit.user.Emails;
 import com.example.iknewit.user.Nickname;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
+import java.time.Instant;
+import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,10 +22,13 @@ public class SocialAuthService {
 
 	private final UserRepository userRepository;
 	private final AuthService authService;
+	private final AccountDeletionPolicy deletionPolicy;
 
-	public SocialAuthService(UserRepository userRepository, AuthService authService) {
+	public SocialAuthService(UserRepository userRepository, AuthService authService,
+		AccountDeletionPolicy deletionPolicy) {
 		this.userRepository = userRepository;
 		this.authService = authService;
+		this.deletionPolicy = deletionPolicy;
 	}
 
 	/**
@@ -46,8 +52,20 @@ public class SocialAuthService {
 			.findByProviderAndProviderIdAndDeletedAtIsNull(info.provider(), info.providerId())
 			.orElse(null);
 		if (user == null) {
+			// 활성 이메일 검사를 유예 계정 조회보다 먼저 한다(이메일 가입과 같은 순서). 반대로 하면 두 조회 사이에 같은 이메일
+			// 계정의 탈퇴가 커밋될 때(READ COMMITTED라 문장마다 새 스냅샷) 둘 다 그 계정을 못 보고 새 계정을 만들어,
+			// 원래 계정을 복구할 수 없게 된다. 이 순서면 활성 검사를 통과한 뒤의 유예 조회가 그 탈퇴를 본다
 			if (userRepository.existsByEmailAndDeletedAtIsNull(email)) {
 				throw new ApiException(ErrorCode.EMAIL_ALREADY_EXISTS);
+			}
+			// 탈퇴 유예 중인 같은 소셜 계정이나 같은 이메일의 계정이 있으면 새로 만들지 않고 복구를 안내한다
+			// (프론트에는 /login?error=ACCOUNT_PENDING_DELETION&restoreUntil=...로 간다. 복구는 메일 인증번호로 한다)
+			Instant cutoff = deletionPolicy.cutoff(Instant.now());
+			Optional<User> pending = userRepository
+				.findFirstByProviderAndProviderIdAndDeletedAtAfterOrderByDeletedAtDesc(info.provider(), info.providerId(), cutoff)
+				.or(() -> userRepository.findFirstByEmailAndDeletedAtAfterOrderByDeletedAtDesc(email, cutoff));
+			if (pending.isPresent()) {
+				throw deletionPolicy.pendingDeletion(pending.get());
 			}
 			user = User.builder()
 				.email(email)

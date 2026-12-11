@@ -106,7 +106,7 @@ src/main/java/com/<패키지명>/
 
 ---
 
-## DB 테이블 목록 (18개)
+## DB 테이블 목록 (19개)
 
 | 도메인 | 테이블 | 설명 |
 |--------|--------|------|
@@ -127,6 +127,7 @@ src/main/java/com/<패키지명>/
 | 알림 | user_notification_settings | 알림 설정 |
 | 알림 | user_fcm_tokens | FCM 토큰 (멀티 디바이스) |
 | 알림 | notification_logs | 오늘의 질문 알림 발송 이력 ((user_id, 사용자 타임존 날짜)별 1건, 발송 전에 선점, V15) |
+| 인증 | email_codes | 메일 확인 코드 6자리 (해시만 저장, (email, purpose)당 1행, 재발송 간격·시간당 횟수·오답 횟수를 이 행에서 셈, V16) |
 | AI | ai_usage_logs | 토큰·비용 추적 |
 
 ### 핵심 설계 결정
@@ -137,7 +138,7 @@ src/main/java/com/<패키지명>/
 - **evaluation_criteria jsonb**: 채점 기준 유연 변경
 - **concept_tag UNIQUE(user_id, concept_tag)**: 사용자당 같은 concept_tag 카드 1개 보장 + UPSERT
 - **닉네임 UNIQUE** (V11, `lower(nickname)` 부분 유니크 인덱스, 탈퇴 계정 제외): 활성 계정 안에서 대소문자 구분 없이 유일. 새 가입 경로를 추가할 때는 `existsActiveByNickname`으로 확인하고, 소셜처럼 닉네임을 고르지 않는 경로는 `Nickname.withRandomSuffix`로 고유하게 만든다. 테스트의 사용자도 `TestNicknames.unique(...)`로 닉네임을 만든다(고정 값은 DB에 남은 다른 사용자와 겹쳐 깨진다)
-- **soft delete (deleted_at)**: 계정 복구 가능성 보존
+- **soft delete (deleted_at)**: 탈퇴하면 30일 유예(복구 가능) 뒤 완전 삭제(`AccountPurgeScheduler`). 답변 삭제(soft delete)는 별개
 - **ai_usage_logs 소프트 참조**: 답변 삭제 후도 비용 로그 보존
 
 ---
@@ -171,6 +172,8 @@ POST   /auth/logout
 POST   /auth/password/forgot               # 비밀번호 재설정 메일 요청 (가입 여부와 무관하게 항상 200)
 POST   /auth/password/reset                # 메일 링크의 token으로 새 비밀번호 설정
 POST   /auth/verify-email
+POST   /auth/account/restore/code          # 탈퇴 유예 중인 구글 계정 복구 인증번호 (항상 204)
+POST   /auth/account/restore               # 탈퇴 유예(30일) 중인 계정 복구 + 로그인 ({email, password} 또는 {email, code})
 
 # 온보딩
 GET    /onboarding/status
@@ -180,7 +183,8 @@ POST   /onboarding/complete
 GET    /users/me
 GET    /users/me/settings                 # 학습 설정(분야·수준) 조회
 PATCH  /users/me/settings                 # 학습 설정 변경 (분야 추가·제거, 수준 변경)
-DELETE /users/me
+DELETE /users/me                          # 회원 탈퇴 (비밀번호 또는 메일 인증번호로 본인 확인, 30일 유예 후 완전 삭제)
+POST   /users/me/deletion-code            # 구글 계정 탈퇴 확인 인증번호 메일 발송
 
 # 오늘의 질문
 GET    /questions/today
@@ -233,6 +237,8 @@ GET    /admin/ai-usage
 |------|------|------|
 | 400 | VALIDATION_ERROR | 요청 파라미터 오류 |
 | 400 | ANSWER_TOO_SHORT | 답변 10자 미만 |
+| 400 | EMAIL_CODE_INVALID | 메일 인증번호가 없음·만료(10분)·5회 오답·불일치 (구분하지 않음, 새로 받아야 함) |
+| 400 | INVALID_PASSWORD | 로그인한 상태의 본인 확인(탈퇴)에서 비밀번호 불일치. 프론트가 토큰 만료로 오해하지 않도록 401이 아님 |
 | 400 | INVALID_RESET_TOKEN | 비밀번호 재설정 링크가 만료·이미 사용·존재하지 않음 (셋을 구분하지 않음) |
 | 401 | TOKEN_EXPIRED | Access/Refresh Token 만료 |
 | 401 | TOKEN_INVALID | 위조·형식 오류·용도 불일치·폐기된 토큰 |
@@ -245,6 +251,7 @@ GET    /admin/ai-usage
 | 409 | EMAIL_ALREADY_EXISTS | 이메일 중복 |
 | 409 | NICKNAME_ALREADY_EXISTS | 닉네임 중복 (가입 시. 활성 계정 안에서 대소문자 구분 없이 유일) |
 | 409 | ONBOARDING_ALREADY_DONE | 이미 온보딩을 완료함 |
+| 409 | ACCOUNT_PENDING_DELETION | 탈퇴 유예(30일) 중인 계정으로 로그인(비밀번호가 맞을 때만)·가입·구글 로그인. 메시지에 복구 기한(사용자 타임존의 날짜·시각과 시간대, 예: `2027-01-10 10:15 (Asia/Seoul)`). 복구는 `POST /auth/account/restore` |
 | 409 | ANSWER_ALREADY_COMPLETED | 답변 수정 불가: 학습을 이미 완료한 답변 |
 | 409 | ALREADY_ANSWERED_TODAY | 오늘 이미 제출 |
 | 409 | FEEDBACK_NOT_RETRYABLE | 피드백 재시도 불가: 상태가 FAILED가 아님(처리 중이거나 이미 완료) |
@@ -260,7 +267,7 @@ GET    /admin/ai-usage
 
 에러 응답 형식: `{ "error": { "code": "ERROR_CODE", "message": "사용자에게 보여줄 메시지" } }`
 
-소셜 로그인 실패는 JSON이 아니라 프론트 `/login?error=코드`로 리다이렉트하며, 코드는 `EMAIL_ALREADY_EXISTS`(같은 이메일의 일반 계정 존재, 자동 연동 안 함), `EMAIL_NOT_VERIFIED`(이메일 미인증 소셜 계정), `OAUTH_FAILED`(취소·기타 실패) 중 하나다.
+소셜 로그인 실패는 JSON이 아니라 프론트 `/login?error=코드`로 리다이렉트하며, 코드는 `EMAIL_ALREADY_EXISTS`(같은 이메일의 일반 계정 존재, 자동 연동 안 함), `EMAIL_NOT_VERIFIED`(이메일 미인증 소셜 계정), `ACCOUNT_PENDING_DELETION`(탈퇴 유예 중인 같은 구글 계정·같은 이메일 계정, 복구 안내. 이때만 `&restoreUntil=2027-01-10T01:15:42Z`처럼 복구 기한을 UTC ISO-8601로 함께 싣는다), `OAUTH_FAILED`(취소·기타 실패) 중 하나다.
 
 ---
 
@@ -299,6 +306,7 @@ GET    /admin/ai-usage
 | 비밀번호 재설정 | 프론트가 `POST /auth/password/forgot {email}` (항상 200, 가입 여부를 알려주지 않음) → 메일의 링크 `{FRONTEND_URL}/reset-password?token=...`(30분, 1회용) → 프론트의 해당 페이지가 `POST /auth/password/reset {token, newPassword, newPasswordConfirm}` 호출 → 성공하면 모든 기기가 로그아웃되므로 로그인 화면으로 이동. 같은 이메일은 1시간 3회까지 요청 가능 |
 | 온보딩 | `POST /onboarding/complete {fields:[{conceptTag, level}], notifyAt, timezone}`을 가입 직후 1회 호출(이미 완료면 409). 분야는 13개(OS, Network, DB, DataStructure, Algorithm, Java, Python, JavaScript, TypeScript, CppLang, Spring, React, NodeJS)에서 중복 없이 선택, 수준은 BEGINNER/ELEMENTARY/INTERMEDIATE. `notifyAt`이 없으면 알림 꺼짐. 타임존은 `users.timezone`에 저장한다(`user_notification_settings`에는 timezone 컬럼이 없음). 완료 여부는 `GET /onboarding/status` |
 | 학습 설정 | `GET /users/me/settings` → `{fields:[{conceptTag, level}]}`(추가한 순서대로: 기존 분야는 처음 고른 순서를 유지하고 요청에서 순서를 바꿔도 그대로, 새 분야는 요청 순서대로 뒤에 붙는다. 행 id(ULID) 순으로 읽기 때문이다). `PATCH /users/me/settings {fields?}` → 200, 바뀐 뒤의 설정을 같은 형식으로. 보낸 항목만 바꾸고(`{}`면 그대로), `fields`를 보내면 분야 목록 **전체**를 그 목록으로 바꾼다(없던 분야 추가, 빠진 분야 제거, 있던 분야는 같은 행에서 수준만 변경). 검증은 온보딩과 같은 `FieldSelection.validate`(13개 분야, 중복 없음)와 DTO 검증(1개 이상, 분야·수준 필수)이고 틀리면 400 `VALIDATION_ERROR`이며 아무것도 바뀌지 않는다. 온보딩 전이면 403 `ONBOARDING_REQUIRED`, 탈퇴한 계정은 401 `TOKEN_INVALID`. 사용자 행을 잠가 같은 사용자의 변경이 겹치지 않게 한다. 지웠다 다시 넣지 않고 차이만 반영하는 이유: 같은 트랜잭션에서 같은 분야를 지우고 넣으면 Hibernate가 INSERT를 DELETE보다 먼저 내보내 `UNIQUE(user_id, concept_tag)`에 걸린다. 바뀐 설정은 아직 배정되지 않은 날의 질문부터 적용되고, 이미 배정된 오늘의 질문은 그대로다(하루 고정). 타임존·닉네임은 바꿀 수 없고 알림 시각은 `/notifications/settings` |
+| 회원 탈퇴·복구 | **탈퇴**: `DELETE /users/me {password}`(비밀번호 계정) 또는 `{code}`(비밀번호 없는 구글 계정, `POST /users/me/deletion-code`로 받은 메일 인증번호) → 204 + Refresh 쿠키 만료. Access Token만으로는 탈퇴할 수 없다. 비밀번호 오답은 400 `INVALID_PASSWORD`(로그인과 같은 이메일+IP 5회 실패 차단을 받음), 인증번호 오답은 400 `EMAIL_CODE_INVALID`, 계정에 맞는 값이 없으면 400 `VALIDATION_ERROR`(비밀번호 계정이 인증번호를 요청해도 400). 사용자 행을 잠근 뒤 `deleted_at`을 찍고 Refresh Token·비밀번호 재설정 토큰·FCM 토큰을 지우고 남은 메일 인증번호를 무효로 만든다(바로 모든 기기 로그아웃, 알림 중단. 인증번호 행은 지우지 않고 만료시켜 발송 제한 이력을 남긴다. 지우면 탈퇴 → 복구를 거쳐 60초·시간당 제한이 처음부터 다시 시작된다). 학습 데이터는 남는다. 이후 그 계정의 Access Token은 다른 API처럼 401 `TOKEN_INVALID`. **유예(30일, `account.deletion.grace-period`)**: 유예 중인 계정으로 이메일 로그인하면 비밀번호가 맞을 때만 409 `ACCOUNT_PENDING_DELETION`(메시지에 복구 기한을 사용자 타임존의 날짜·시각과 시간대로 넣는다. 날짜만 주면 그날 오후에 시도했다가 이미 지나 실패할 수 있어서다. 분 아래는 버린다. 틀리면 없는 계정과 같은 401. 활성 계정이 없을 때 유예 계정 해시와 한 번만 비교해 응답 시간으로 드러나지 않게 한다). 같은 이메일로 가입하면 409 `ACCOUNT_PENDING_DELETION`, 구글 로그인은 `/login?error=ACCOUNT_PENDING_DELETION&restoreUntil=<UTC ISO-8601>`(같은 구글 계정 또는 같은 이메일 계정이 유예 중일 때. 리다이렉트는 JSON이 없어서 기한을 쿼리로 싣는다. `PendingDeletionException`). 신규 구글 계정을 만들 때는 활성 이메일 검사를 유예 계정 조회보다 먼저 한다(반대면 두 조회 사이에 같은 이메일 계정의 탈퇴가 커밋될 때 둘 다 못 보고 새 계정을 만들어 원래 계정을 복구할 수 없게 된다). **복구**: `POST /auth/account/restore {email, password}` 또는 `{email, code}` → 200, 로그인과 같은 응답(Access Token + Refresh 쿠키). 구글 계정은 `POST /auth/account/restore/code {email}`로 인증번호를 받는다(가입·탈퇴 여부를 숨기려고 항상 204, 유예 중인 비밀번호 없는 계정일 때만 실제 발송). 실패는 로그인과 같은 401 `INVALID_CREDENTIALS`(유예 계정 없음·비밀번호 불일치·유예 끝남), 인증번호 오답 400, 로그인과 같은 시도 제한. 유예 중에 다른 사람이 같은 닉네임을 가져갔으면 뒤에 4자리 숫자를 붙여 복구한다(저장 때 유니크 위반은 어느 인덱스인지로 이메일·닉네임 오류를 구분). 로그인처럼 잠그지 않고 먼저 확인한 뒤 맞은 요청만 사용자 행을 잠그고 최신 행으로 다시 확인한다: 잠그기 전에는 엔티티가 아니라 값(`PendingAccount`)만 읽어 잠금 조회가 항상 최신 행을 받고, 아직 유예 중이면 처음 본 탈퇴와 같은 회차(`deleted_at`이 같음)이고 **잠금을 얻은 지금 시각으로 계산한** 유예 기한 안일 때만 복구한다(그사이 복구 후 다시 탈퇴했다면 옛 확인으로 새 탈퇴를 취소하지 않고, 비밀번호 비교·잠금 대기 중에 마감이 지났으면 요청 시작 때의 기한으로 복구하지 않는다). 동시에 두 번 비밀번호로 복구하면 두 번째는 이미 복구된 계정을 **최신 해시로 다시 확인한 뒤** 로그인(멱등, 그사이 비밀번호가 바뀌었으면 401). 인증번호 복구는 먼저 끝난 요청이 번호를 소모하므로 두 번째는 400 `EMAIL_CODE_INVALID`(멱등 아님). **완전 삭제**: `AccountPurgeScheduler`가 매일 04:00(KST, `account.purge.cron`, 테스트는 `-`로 끔) 유예가 끝난 계정을 오래된 순으로 100건씩 최대 10번 지운다. 한 실행 안에서는 키셋((삭제 시각, id) 다음부터)으로 넘어가서 오래된 계정이 계속 실패해도 뒤의 계정이 막히지 않는다. 계정마다 한 트랜잭션에서 행을 잠그고 다시 확인한 뒤(그사이 복구됐으면 건너뜀) 답변의 자식(`answer_feedback_items`·`chat_messages`·`learning_notes`) → 사용자의 자식 → `users` 순으로 지운다(`AccountPurgeService`의 테이블 목록). `ai_usage_logs`는 남긴다(user_id 없음, answer_id 소프트 참조). 한 계정이 실패해도 나머지는 계속하고 실패한 계정은 다음 날 다시 시도한다. 메일 인증번호는 완전 삭제에서 지우지 않는다(이메일로만 묶여 있어 유예가 끝난 뒤 같은 이메일로 만든 새 계정의 코드까지 지울 수 있다). 대신 매일 쓸모없어진 행(만료되고 발송 윈도우도 하루 넘게 지난 것)을 정리한다. 이 정리는 같은 객체 안에서 불려 `@Transactional` 프록시를 거치지 않으므로 저장소 메서드(`deleteStale`)가 스스로 트랜잭션을 연다. **메일 인증번호(`EmailCodeService`, 가입 인증에도 쓸 예정)**: 6자리, 10분 유효, 5번째 오답부터 그 번호는 무효, 같은 이메일·목적으로 60초 안에 다시 받을 수 없고 1시간에 5번까지(로그인한 사용자 요청은 429 + `Retry-After`, 공개 복구 요청은 조용히 보내지 않음). 해시 SHA-256(목적:이메일:번호)만 저장하고, 목적(SIGNUP/ACCOUNT_DELETE/ACCOUNT_RESTORE)이 다르면 같은 번호를 쓸 수 없다. 오답 횟수는 호출한 쪽이 롤백돼도 남도록 별도 트랜잭션(`REQUIRES_NEW`)에서 확인하므로, 맞은 번호는 이후 작업이 실패해도 소모된다. 소모는 행을 지우지 않고 만료시킨다(발송 이력 유지). 만료 판정 시각은 행 잠금을 얻은 뒤에 읽는다(잠금을 기다리는 사이 만료된 번호를 받아들이지 않게). 메일은 커밋 뒤 비동기 발송(`EmailCodeMailListener`, 실패해도 요청은 성공) |
 | 오늘의 질문 | `GET /questions/today`. "오늘"은 사용자 타임존 기준 날짜이고 하루 고정(같은 날 몇 번을 호출해도 같은 질문). 사용자의 (분야, 수준)에 맞는 질문 중 최근 30일에 나오지 않은 것을 랜덤 선택하고, 소진되면 가장 오래전에 나온 질문을 다시 낸다. 응답에 채점 기준(`evaluation_criteria`)은 절대 포함하지 않는다. 응답에는 오늘 답변 여부 `answered`(boolean), `answerId`(없으면 null), `feedbackStatus`(없으면 null), 그 답변의 학습 완료 여부 `learningCompleted`(boolean, 답변 전에는 false)가 함께 내려간다(오늘은 사용자 타임존 기준, 삭제된 답변은 답변하지 않은 것으로 본다) |
 | 답변 제출 | `POST /answers {questionId, content}` → 202 `{answerId, feedbackStatus}`. 응답 시점의 `feedbackStatus`는 항상 `PENDING`(`PENDING`/`COMPLETED`/`FAILED`). `content`는 500자 이하(초과 시 400 `VALIDATION_ERROR`). 순서: 공백 제외(`trim`) 10자 미만이면 400 `ANSWER_TOO_SHORT` → 오늘(사용자 타임존) 이미 답변했으면 409 `ALREADY_ANSWERED_TODAY` → 오늘 내게 배정된 질문이 아니면 403 `FORBIDDEN`(없는 질문·어제 질문·남의 질문 모두 같은 403). 저장되는 내용은 앞뒤 공백을 자른 값. AI 분석은 저장 커밋 후 비동기로 시작하며 실패해도 답변은 남고 `FAILED`가 된다 |
 | 답변 수정 | `PUT /answers/:answerId {content}` → 202, 응답은 피드백 재시도와 같은 `FeedbackResponse`(`feedbackStatus:"PENDING"`, `content`는 저장된 새 내용, `items:[]`, `remainingRetries`, `learningCompleted:false`). 검증은 제출과 같다(앞뒤 공백을 뺀 10자 미만 400 `ANSWER_TOO_SHORT`, 500자 초과 400 `VALIDATION_ERROR`, 저장은 공백을 자른 값). 남의·없는·삭제된 답변은 같은 403, 탈퇴한 계정은 401. **학습을 완료하기 전까지만 가능**하고(분석 중 `PENDING`·`FAILED`·`COMPLETED` 모두 가능) 완료한 답변은 409 `ANSWER_ALREADY_COMPLETED`(스트릭이 이미 반영됨). 수정하면 기존 피드백 항목과 **답변 채팅 대화가 모두 지워지고**(메시지 5개 한도도 처음부터, 새 답변 기준의 맥락으로 처음부터 다시 대화한다) 피드백이 `PENDING`으로 돌아가며 AI 분석이 다시 시작된다. **수정 횟수 상한은 없고**, 피드백 재시도 3회 한도에는 세지 않으며 초기화하지도 않는다(`remainingRetries` 그대로). 하루 한 번 제출 규칙은 그대로다(새 답변을 쌓는 게 아니라 같은 답변을 고친다). 분석은 시도 번호로 보호되어, 옛 내용으로 돌던 분석이 수정 뒤에 늦게 끝나도 새 답변에 결과를 붙이지 못한다. 수정 직전에 시작한 채팅 응답이 수정 뒤에 저장되려 하면 `CHAT_CONFLICT`가 되어 저장되지 않는다 |
@@ -329,6 +337,19 @@ GET    /admin/ai-usage
 
 ---
 
+## 배포 전 체크리스트
+
+운영 배포(노션 "Day 26-27: CI/CD · 배포") 전에 반드시 확인한다. 로컬에서는 일부러 꺼 두거나 가짜로 둔 것들이다.
+
+- [ ] **메일을 Mailpit에서 실제 SMTP(AWS SES)로 바꾼다.** 로컬 기본값(`application.yaml`)은 Mailpit(`localhost:1025`, 외부로 나가지 않는 가짜 메일 서버)이다. 운영 환경변수에 `MAIL_HOST`·`MAIL_PORT`·`MAIL_USERNAME`·`MAIL_PASSWORD`(SES SMTP 자격 증명)·`MAIL_FROM`(SES에서 인증한 주소)을 넣는다. SMTP 인증·STARTTLS는 `application-prod.yaml`이 이미 켠다. **`MAIL_HOST`를 빠뜨리면 운영에서도 `localhost:1025`로 보내려다 조용히 실패한다**(메일 발송 실패는 경고 로그만 남고 요청은 성공 처리되므로 인증번호·비밀번호 재설정 메일이 안 가는데 아무도 모른다). 배포 직후 서버 로그에 `메일 발송 실패`가 없는지 본다
+- [ ] **SES 샌드박스를 해제한다**(프로덕션 액세스 요청). 샌드박스에서는 SES에 인증된 주소로만 보낼 수 있어서 일반 사용자는 인증번호를 받지 못한다. `MAIL_FROM`의 도메인 인증(DKIM)도 확인한다
+- [ ] **실제 받은편지함으로 한 번 받아 본다**: 탈퇴·복구 인증번호(구글 계정), 비밀번호 재설정 링크. 스팸함으로 가는지도 본다. 메일 내용과 앱 흐름은 2026-12-11에 로컬 Mailpit으로 확인했다(인증번호 추출 → 복구 → 탈퇴까지 성공)
+- [ ] **FCM 실제 수신 1회**: 지금까지 로컬 HTTP 서버로만 검증했다(`FIREBASE_CREDENTIALS_PATH`가 비면 발송이 꺼진 채 기동한다)
+- [ ] `FORWARD_HEADERS_STRATEGY`: 프록시(Vercel rewrite) 뒤에서 실제 클라이언트 IP를 받는지 확인한 뒤 켠다(보안 규칙 참고)
+- [ ] `CHAT_FREE_DAILY_LIMIT`를 0 이하로 두지 않는다(0이면 자유 채팅 한도가 꺼진다)
+
+---
+
 ## MVP 우선순위
 
 - **P0 (Week 1~2):** 인증, 온보딩, 오늘의 질문, AI 피드백, AI 채팅, 알림
@@ -353,3 +374,4 @@ GET    /admin/ai-usage
 11. **오래 걸리는 응답(SSE)은 DB 연결을 붙잡지 않는다**: `spring.jpa.open-in-view`는 `false`로 둔다(켜 두면 비동기 요청이 끝날 때까지 JPA 세션이 유지되어 진행 중인 스트림 수만큼 연결 풀이 고갈된다. 채팅 테스트에서 재현했다). 컨트롤러는 DTO만 다루고 지연 로딩은 서비스 트랜잭션 안에서 끝낸다. 에러 응답은 항상 JSON으로 고정해서(`GlobalExceptionHandler`) 프론트가 `Accept: text/event-stream`으로 요청해도 400/403/409를 JSON으로 받는다. SSE는 응답이 끝날 때 한 번 더 거치는 비동기 디스패치를 보안 설정에서 열어 둔다(처음 진입 때 이미 인증됨). SSE는 전용 스레드 풀(`ChatStreamer`, 코어 4·최대 16·큐 없음)에서 처리하고 한도를 넘으면 즉시 거절한다. `ChatStreamer`는 답변 채팅과 자유 채팅이 같이 쓰며 `StreamableChat`(AI에 보낼 시스템 프롬프트·대화, 저장, 사용량 기록)만 알고, 각 서비스(`ChatService`, `FreeChatService`)가 그 구현을 정적 팩토리(`streamable`)로 만든다. 이때 서비스는 반드시 컨트롤러가 주입받은 스프링 프록시를 넘겨야 한다(서비스 안의 `this`로 `commit`을 부르면 프록시를 거치지 않아 `@Transactional`이 적용되지 않는다). 횟수 예약처럼 AI를 부르기 전에 하는 사전 단계는 `ChatStreamer.Admission`으로 스트림 슬롯을 얻은 직후에 하고(거절하면 슬롯이 풀리고 그 예외가 그대로 전달된다), 스트림을 시작하지 못하면 돌려준 되돌리기 동작을 호출한다. 이 풀은 스프링 빈으로 등록하지 않는다(`Executor` 빈이 하나라도 있으면 Boot가 기본 작업 실행기를 만들지 않아 `@Async`가 이 풀을 쓰게 된다). 한 사용자가 풀을 독차지하거나 같은 질문으로 AI를 여러 번 부르지 못하도록 사용자당 동시 스트림은 1개로 제한한다(답변 채팅과 자유 채팅을 합쳐서, 서버 메모리 기준이라 서버를 여러 대로 늘리면 로그인 제한처럼 Redis 등으로 교체 필요). 스트림의 종료와 저장 시작은 상태 전환(`OPEN → CLOSED` 또는 `OPEN → WRITING`, CAS) 하나를 두고 겨루게 해서, 저장 전에 종료가 확정되면 저장하지 않는 것을 보장한다(`ChatService.commit`이 잠금을 얻은 뒤 첫 저장 직전에 전환을 시도). 저장하지 않았더라도 AI 응답을 끝까지 받았다면 토큰은 이미 썼으므로 사용량은 기록한다(저장 중 예외로 롤백된 경우도 포함하되, 저장이 끝난 뒤의 실패는 `commit`이 이미 기록했으므로 다시 기록하지 않는다). 응답을 받는 도중 연결이 끊긴 경우는 끊기기 전에 사용량을 받았을 때만 기록할 수 있다(`ChatStreamAbortedException`이 받은 사용량을 담는다). 사용량은 보통 마지막 조각에 오므로 중도 중단의 입력 토큰 비용은 대부분 기록되지 않는 한계가 있다
 12. **노트는 완료 지점 한 곳에서만 요청하고 상태는 조건부 UPDATE로만 바꾼다**: `AnswerCompletionService.complete`가 학습 상태를 처음 `COMPLETED`로 바꾼 쪽(조건부 UPDATE가 1행)만 노트 행을 만들고 `NoteRequested`를 발행한다. 사용자 행 잠금 아래의 `status != COMPLETED` 검사가 이중 완료를 막으므로(명시적 완료와 이탈 자동 완료가 동시에 와도 한 번만 처리) 노트는 답변당 하나이고 AI도 한 번만 부른다. 이 발행을 조건 밖으로 빼면 완료를 누를 때마다 생성이 겹친다(테스트로 확인했다). 노트 행은 `saveAndFlush`로 완료 트랜잭션 안에서 바로 반영한다. 노트 생성 시 이전 시도가 새 시도의 상태를 바꾸지 못하게 하는 시도 번호는 두지 않았다(입력이 바뀌지 않고, 이전 생성이 복구 한도 10분을 넘겨 살아 있어야 겹쳐서 현실적으로 드물다. 겹치면 사용자가 재생성을 한 번 더 누르면 된다. 필요해지면 `updated_at`을 토큰으로 쓰는 방법이 스키마 변경 없이 가능하다). 노트 상태 변경은 `LearningNoteRepository`의 조건부 UPDATE(`complete`: PENDING → COMPLETED + 내용, `transition`: PENDING → FAILED, `claimRegenerate`: FAILED → PENDING, `transitionStale`)로만 하고 `updated_at`을 직접 갱신한다(UPDATE 쿼리에는 `@LastModifiedDate`가 적용되지 않고, 복구 스케줄러가 이 값을 기준으로 쓴다). 결과를 확정하지 못한 생성(0행)은 내용을 버리고 사용량만 기록한다. AI 호출은 읽기 트랜잭션과 쓰기 트랜잭션 사이, DB 밖에서 한다. **학습을 실제로 완료하고 커밋하는 테스트는 노트 생성이 비동기로 돌기 때문에 `@MockitoBean AiNoteService`로 실제 AI를 막고, 정리할 때 `learning_notes`를 먼저 지운다**(외래키)
 13. **알림은 외부 호출을 트랜잭션 밖에서 하고 하루 1회를 발송 전 선점으로 보장한다**: `NotificationDispatcher`는 트랜잭션을 열지 않고 단계마다 자기 트랜잭션으로 바로 커밋한다(오늘의 질문 확보 → `notification_logs` 선점 → FCM 발송 → 실패 시 선점 해제). 선점은 `INSERT ... ON CONFLICT DO NOTHING`의 반환값으로 판단하고(예외로 처리하면 PostgreSQL에서 트랜잭션이 중단된다), 알림 대상 조회(`findDue`)의 `not exists`와 이중으로 막는다. 대상 조회는 사용자 타임존을 DB에서 계산하므로(`at time zone u.timezone`) 네이티브 쿼리에서 `::` 대신 `cast`를 쓴다(이름 있는 파라미터와 충돌). 토큰 시각은 트랜잭션 시작 시각(`now()`)이 아니라 `clock_timestamp()`로 기록해야 "가장 최근에 등록한 기기" 순서가 맞다. `PushSender`는 호출 실패를 예외로 던지지 않고 토큰별 결과로 돌려주며 토큰 값과 알림 내용은 로그에 남기지 않는다. 발송 뒤의 부가 작업(만료 토큰 삭제)은 실패해도 발송 결과를 덮어쓰지 않게 격리하고, 대상 조회는 `user_id` 커서 페이지로 한 주기에 끝까지 돈다. 토큰 삭제(초과분 정리·만료 토큰)는 소유자(userId)를 조건에 포함하고, 발송 직전 재확인(`isStillDue`)으로 스냅샷 이후의 변경을 반영하고, `UserNotificationSetting`은 `@DynamicUpdate`로 항목별 동시 변경을 보존한다(두 트랜잭션을 실제로 커밋해야 해서 이 검증은 롤백 테스트가 아닌 `NotificationConcurrencyTest`가 하고 만든 데이터를 직접 지운다). **알림 테스트는 `@MockitoBean PushSender`로 실제 FCM을 막고, 알림 대상 조회가 DB 전체를 보므로 시작할 때 같은 테스트 트랜잭션 안에서 기존 알림 설정을 모두 끈다(롤백된다). 테스트 JVM은 `notification.scheduler.interval`을 `PT24H`로 줘서 주기 작업이 돌지 않는다**(`build.gradle`). 발송기는 로컬 HTTP 서버로 요청 수·상태 분류를 검증했다(`FcmHttpPushSenderTest`). SDK 방식일 때 확인한 실제 FCM(가짜 토큰) 호출은 직접 호출 방식으로 바꾼 뒤 다시 하지 않았고, 응답 JSON 형식(`error.details[].errorCode`)도 FCM 문서·실제 호출로 확인하지 못했다. 실제 기기 전달은 프론트가 토큰을 등록한 뒤 따로 확인해야 한다
+14. **`users`나 `answers`를 참조하는 테이블을 새로 만들면 `AccountPurgeService`의 삭제 테이블 목록에 넣는다**: 탈퇴 유예가 끝난 계정의 완전 삭제가 외래키 순서대로 목록의 테이블을 지운다. 빠뜨리면 그 계정의 삭제가 외래키 위반으로 매일 실패하고 오류 로그만 남는다(다른 계정 삭제는 계속된다). 메일 인증번호가 필요한 흐름(인증번호 확인이 `REQUIRES_NEW`)의 테스트는 롤백 테스트로 만들 수 없어 실제로 커밋하고 끝날 때 완전 삭제 서비스로 정리한다(`AccountCodeFlowTest`). 테스트 JVM은 `account.purge.cron`을 `-`로 줘서 완전 삭제 스케줄러가 로컬 DB의 다른 탈퇴 계정을 지우지 않게 한다

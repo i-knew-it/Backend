@@ -46,6 +46,8 @@ class EndpointAuthenticationTest {
 		"POST /auth/logout",
 		"POST /auth/password/forgot",
 		"POST /auth/password/reset",
+		"POST /auth/account/restore/code",
+		"POST /auth/account/restore",
 		"GET /health");
 
 	@Autowired
