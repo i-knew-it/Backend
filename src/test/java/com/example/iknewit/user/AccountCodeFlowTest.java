@@ -33,6 +33,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
@@ -49,11 +50,13 @@ class AccountCodeFlowTest {
 
 	@Autowired
 	MockMvc mockMvc;
-	@Autowired
+	// 동시 복구 테스트에서 두 요청이 유예 계정을 다 읽은 뒤에 잠금을 겨루게 하려고 감싼다(평소에는 실제 동작 그대로)
+	@MockitoSpyBean
 	UserRepository userRepository;
 	@Autowired
 	AccountPurgeService purgeService;
-	@Autowired
+	// 잠금 뒤의 유예 만료 재확인을 검증하려고 감싼다(평소에는 실제 동작 그대로)
+	@MockitoSpyBean
 	AccountDeletionPolicy deletionPolicy;
 	@Autowired
 	SocialAuthService socialAuthService;
@@ -392,6 +395,19 @@ class AccountCodeFlowTest {
 		jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
 		String body = "{\"email\":\"%s\",\"password\":\"%s\"}".formatted(user.getEmail(), password);
 
+		// 두 요청이 모두 같은 유예 상태를 읽은 뒤에 사용자 행 잠금을 겨루게 한다. 시작만 맞추면 한쪽이 조회 전에
+		// 늦어질 때 먼저 끝난 복구를 보고 유예 계정이 없다며 401이 되어 의도한 경로(잠금 경쟁)를 검증하지 못한다
+		java.util.concurrent.CyclicBarrier bothRead = new java.util.concurrent.CyclicBarrier(2);
+		// 저장소는 인터페이스 프록시라 callRealMethod를 쓸 수 없어 스파이의 기본 동작(실제 빈에 위임)으로 부른다
+		org.mockito.stubbing.Answer<?> real = org.mockito.Mockito.mockingDetails(userRepository)
+			.getMockCreationSettings().getDefaultAnswer();
+		org.mockito.Mockito.doAnswer(invocation -> {
+			Object result = real.answer(invocation);
+			bothRead.await(10, java.util.concurrent.TimeUnit.SECONDS);
+			return result;
+		}).when(userRepository).findPendingAccounts(org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
 		java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
 		java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
 		try {
@@ -415,5 +431,33 @@ class AccountCodeFlowTest {
 		// 단일 디바이스 로그인이라 Refresh Token은 마지막 세션 하나만 남는다
 		assertThat(jdbcTemplate.queryForObject("select count(*) from refresh_tokens where user_id = ?", Integer.class,
 			user.getId())).isOne();
+	}
+
+	@Test
+	void 잠금을_기다리는_사이_유예가_끝나면_복구하지_않는다() throws Exception {
+		String password = "Password1!";
+		User user = userRepository.saveAndFlush(User.builder()
+			.email("acf-" + UUID.randomUUID() + "@example.com").passwordHash(passwordEncoder.encode(password))
+			.nickname(TestNicknames.unique("마감복구")).provider(AuthProvider.EMAIL).timezone("Asia/Seoul").build());
+		createdUserIds.add(user.getId());
+		createdEmails.add(user.getEmail());
+		jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
+
+		// 요청 시작 때의 cutoff로는 유예 중이지만, 잠금을 얻은 뒤의 cutoff로는 마감이 지난 상황을 만든다
+		java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+		org.mockito.Mockito.doAnswer(invocation -> calls.getAndIncrement() == 0
+				? invocation.callRealMethod()
+				: Instant.now().plus(java.time.Duration.ofDays(1)))
+			.when(deletionPolicy).cutoff(org.mockito.ArgumentMatchers.any());
+
+		mockMvc.perform(post("/auth/account/restore").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(user.getEmail(), password)))
+			.andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("INVALID_CREDENTIALS"));
+
+		org.mockito.Mockito.reset(deletionPolicy);
+		assertThat(isDeleted(user)).isTrue();
+		assertThat(jdbcTemplate.queryForObject("select count(*) from refresh_tokens where user_id = ?", Integer.class,
+			user.getId())).isZero();
 	}
 }

@@ -122,8 +122,11 @@ public class AccountRestoreService {
 			rateLimiter.recordSuccess(clientIp, email);
 			return authService.startSession(user);
 		}
-		// 처음 확인한 탈퇴와 다른 탈퇴(그사이 복구 후 다시 탈퇴)이거나 그사이 유예가 끝났으면 복구하지 않는다
-		if (!user.getDeletedAt().equals(pending.getDeletedAt()) || !user.getDeletedAt().isAfter(cutoff)) {
+		// 처음 확인한 탈퇴와 다른 탈퇴(그사이 복구 후 다시 탈퇴)이거나 그사이 유예가 끝났으면 복구하지 않는다.
+		// 유예 만료는 요청 시작 때의 cutoff가 아니라 잠금을 얻은 지금 시각으로 다시 판단한다
+		// (마감 직전에 요청하고 비밀번호 비교·잠금 대기 사이에 마감이 지나면 거절해야 한다)
+		if (!user.getDeletedAt().equals(pending.getDeletedAt())
+			|| !user.getDeletedAt().isAfter(deletionPolicy.cutoff(Instant.now()))) {
 			throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
 		}
 		// 유예 중에는 같은 이메일로 가입할 수 없지만, 기능 이전에 생긴 계정 등 예외에 대비해 활성 계정과 겹치면 거절한다
