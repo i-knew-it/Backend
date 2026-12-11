@@ -337,6 +337,19 @@ GET    /admin/ai-usage
 
 ---
 
+## 배포 전 체크리스트
+
+운영 배포(노션 "Day 26-27: CI/CD · 배포") 전에 반드시 확인한다. 로컬에서는 일부러 꺼 두거나 가짜로 둔 것들이다.
+
+- [ ] **메일을 Mailpit에서 실제 SMTP(AWS SES)로 바꾼다.** 로컬 기본값(`application.yaml`)은 Mailpit(`localhost:1025`, 외부로 나가지 않는 가짜 메일 서버)이다. 운영 환경변수에 `MAIL_HOST`·`MAIL_PORT`·`MAIL_USERNAME`·`MAIL_PASSWORD`(SES SMTP 자격 증명)·`MAIL_FROM`(SES에서 인증한 주소)을 넣는다. SMTP 인증·STARTTLS는 `application-prod.yaml`이 이미 켠다. **`MAIL_HOST`를 빠뜨리면 운영에서도 `localhost:1025`로 보내려다 조용히 실패한다**(메일 발송 실패는 경고 로그만 남고 요청은 성공 처리되므로 인증번호·비밀번호 재설정 메일이 안 가는데 아무도 모른다). 배포 직후 서버 로그에 `메일 발송 실패`가 없는지 본다
+- [ ] **SES 샌드박스를 해제한다**(프로덕션 액세스 요청). 샌드박스에서는 SES에 인증된 주소로만 보낼 수 있어서 일반 사용자는 인증번호를 받지 못한다. `MAIL_FROM`의 도메인 인증(DKIM)도 확인한다
+- [ ] **실제 받은편지함으로 한 번 받아 본다**: 탈퇴·복구 인증번호(구글 계정), 비밀번호 재설정 링크. 스팸함으로 가는지도 본다. 메일 내용과 앱 흐름은 2026-12-11에 로컬 Mailpit으로 확인했다(인증번호 추출 → 복구 → 탈퇴까지 성공)
+- [ ] **FCM 실제 수신 1회**: 지금까지 로컬 HTTP 서버로만 검증했다(`FIREBASE_CREDENTIALS_PATH`가 비면 발송이 꺼진 채 기동한다)
+- [ ] `FORWARD_HEADERS_STRATEGY`: 프록시(Vercel rewrite) 뒤에서 실제 클라이언트 IP를 받는지 확인한 뒤 켠다(보안 규칙 참고)
+- [ ] `CHAT_FREE_DAILY_LIMIT`를 0 이하로 두지 않는다(0이면 자유 채팅 한도가 꺼진다)
+
+---
+
 ## MVP 우선순위
 
 - **P0 (Week 1~2):** 인증, 온보딩, 오늘의 질문, AI 피드백, AI 채팅, 알림

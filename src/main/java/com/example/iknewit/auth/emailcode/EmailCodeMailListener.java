@@ -39,7 +39,8 @@ public class EmailCodeMailListener {
 		SimpleMailMessage message = new SimpleMailMessage();
 		message.setFrom(appProperties.mailFrom());
 		message.setTo(event.email());
-		message.setSubject("[아는 줄 알았어] " + title(event.purpose()));
+		// 제목에 "인증번호"를 붙인다. "회원 탈퇴"만 있으면 탈퇴가 이미 됐다는 통보로 읽힌다
+		message.setSubject("[아는 줄 알았어] " + title(event.purpose()) + " 인증번호");
 		message.setText("""
 			안녕하세요. 아는 줄 알았어입니다.
 
@@ -63,7 +64,8 @@ public class EmailCodeMailListener {
 	private static String notice(EmailCodePurpose purpose) {
 		return switch (purpose) {
 			case SIGNUP -> "가입을 요청하지 않았다면 이 메일을 무시하셔도 됩니다.";
-			case ACCOUNT_DELETE -> "탈퇴를 요청하지 않았다면 이 메일을 무시하고 비밀번호와 계정 보안을 확인해주세요. 인증번호를 입력하지 않으면 탈퇴되지 않습니다.";
+			// 탈퇴 인증번호는 비밀번호가 없는 구글 계정에만 간다(비밀번호 계정은 비밀번호로 확인)
+			case ACCOUNT_DELETE -> "탈퇴를 요청하지 않았다면 이 메일을 무시하고 구글 계정의 보안을 확인해주세요. 인증번호를 입력하지 않으면 탈퇴되지 않습니다.";
 			case ACCOUNT_RESTORE -> "복구를 요청하지 않았다면 이 메일을 무시하셔도 됩니다. 계정은 탈퇴 처리 상태로 남습니다.";
 		};
 	}
