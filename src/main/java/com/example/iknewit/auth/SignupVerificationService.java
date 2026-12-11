@@ -19,13 +19,17 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 가입 전 이메일 인증.
  * 1. 인증번호 발송: 이미 가입된 이메일은 409 EMAIL_ALREADY_EXISTS, 탈퇴 유예 중인 이메일은 409 ACCOUNT_PENDING_DELETION
- *    (가입과 같은 응답이라 새로 드러나는 정보는 없다. 오지 않는 메일을 기다리지 않게 바로 알려준다)
+ *    (오지 않는 메일을 기다리지 않게 바로 알려준다. 가입 API는 인증 토큰이 없으면 400이라 가입 여부를 알려주지 않으므로,
+ *    인증 전에 가입 여부가 드러나는 곳은 이 API뿐이다. 사용자와 합의한 동작이고 IP당 분당 제한으로 대량 조회를 늦춘다)
  * 2. 인증번호 확인: 맞으면 그 이메일로만 가입할 수 있는 인증 토큰(기본 30분)을 준다. 번호는 확인과 함께 소모된다
  * 3. 가입: 토큰이 없거나 만료·위조됐거나 가입 이메일과 다르면 400 EMAIL_VERIFICATION_REQUIRED
  * 구글 가입은 구글이 인증한 이메일(email_verified)만 받으므로 이 과정을 거치지 않는다
  */
 @Service
 public class SignupVerificationService {
+
+	// 인증 토큰 길이 상한. 실제 토큰은 수백 자이고, 넘는 값은 파싱하지 않고 같은 400으로 거절한다
+	static final int MAX_TOKEN_LENGTH = 2048;
 
 	private final UserRepository userRepository;
 	private final AccountDeletionPolicy deletionPolicy;
@@ -73,7 +77,8 @@ public class SignupVerificationService {
 
 	/** 가입 요청의 인증 토큰이 이 이메일(정규화된 값)을 인증한 것인지 확인한다 */
 	public void requireVerified(String verificationToken, String email) {
-		if (verificationToken == null || verificationToken.isBlank()) {
+		if (verificationToken == null || verificationToken.isBlank()
+			|| verificationToken.length() > MAX_TOKEN_LENGTH) {
 			throw new ApiException(ErrorCode.EMAIL_VERIFICATION_REQUIRED);
 		}
 		String verifiedEmail;

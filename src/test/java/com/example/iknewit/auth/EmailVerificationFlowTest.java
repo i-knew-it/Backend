@@ -184,7 +184,8 @@ class EmailVerificationFlowTest {
 			jwtProvider.createEmailVerificationToken(email, Duration.ofSeconds(-1)), // 만료
 			tamperSignature(jwtProvider.createEmailVerificationToken(email, Duration.ofMinutes(30))), // 서명 위조
 			jwtProvider.createAccessToken(someone.getId()), // 로그인 토큰
-			"not-a-jwt");
+			"not-a-jwt",
+			"a".repeat(SignupVerificationService.MAX_TOKEN_LENGTH + 1)); // 길이 초과도 VALIDATION_ERROR가 아니라 같은 400
 		for (String token : invalidTokens) {
 			signup(email, token)
 				.andExpect(status().isBadRequest())
