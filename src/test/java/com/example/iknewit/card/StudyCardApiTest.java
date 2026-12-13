@@ -287,6 +287,26 @@ class StudyCardApiTest {
 		assertThat(actual).containsExactlyElementsOf(expected);
 	}
 
+	@Test
+	void 다음_페이지를_읽기_전에_커서의_카드_상태를_바꿔도_남은_카드를_건너뛰지_않는다() throws Exception {
+		User user = saveUser();
+		Instant base = Instant.parse("2026-12-01T00:00:00Z");
+		String a = createCard(user, "DEFAULT", base.plusSeconds(300), false);
+		String b = createCard(user, "DEFAULT", base.plusSeconds(200), false);
+		String c = createCard(user, "DEFAULT", base.plusSeconds(100), false);
+
+		String first = cards(user, "?limit=1").andExpect(jsonPath("$.items[0].cardId").value(a))
+			.andReturn().getResponse().getContentAsString();
+		String cursor = JsonPath.read(first, "$.nextCursor");
+		// 커서가 가리키는 카드를 이해했어요로 옮긴다(정렬 묶음이 2 → 3으로 바뀜)
+		changeStatus(user, a, "{\"status\":\"UNDERSTOOD\"}").andExpect(status().isOk());
+
+		// 커서는 발급 당시 위치를 담고 있어 B·C를 이어서 읽고, 옮겨 간 A는 뒤에 나온다
+		cards(user, "?limit=10&cursor=" + cursor)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.items[*].cardId", contains(b, c, a)));
+	}
+
 	// 학습 완료로 카드를 만든 뒤 정렬 조건(상태·학습 시각·오류 여부)을 맞춘다
 	private String createCard(User user, String reviewStatus, Instant studiedAt, boolean hasMistakes) throws Exception {
 		Question question = saveQuestion("OS");

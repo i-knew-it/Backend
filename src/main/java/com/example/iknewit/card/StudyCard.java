@@ -14,6 +14,7 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.JdbcType;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.dialect.type.PostgreSQLEnumJdbcType;
@@ -26,6 +27,8 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
+// 바뀐 컬럼만 UPDATE한다: 상태 변경과 재학습이 서로 다른 컬럼을 고칠 때 읽어 둔 옛 값으로 덮어쓰지 않게(PR #83 리뷰)
+@DynamicUpdate
 @Table(name = "study_cards",
 	uniqueConstraints = @UniqueConstraint(name = "uq_study_cards_user_question", columnNames = {"user_id", "question_id"}))
 public class StudyCard extends BaseTimeEntity {

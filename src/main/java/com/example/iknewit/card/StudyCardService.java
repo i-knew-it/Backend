@@ -86,27 +86,34 @@ public class StudyCardService {
 
 	/**
 	 * 내 카드 목록. 다시 보기 → 빠뜨림·오류가 있던 카드 → 다 맞은 카드 → 이해했어요 순, 같은 묶음은 최근 학습 순.
-	 * cursor는 이전 페이지의 nextCursor(마지막 카드 id)이고, 한 건 더 읽어 다음 페이지가 있는지 판단한다.
+	 * cursor는 이전 페이지의 nextCursor(마지막 카드의 정렬 위치를 담은 불투명 문자열)이고, 한 건 더 읽어 다음 페이지가 있는지 판단한다.
 	 */
 	@Transactional(readOnly = true)
 	public CardListResponse getCards(String userId, String conceptTag, String cursor, String limit) {
 		requireActiveUser(userId);
 		String tag = parseConceptTag(conceptTag);
 		int size = parseLimit(limit);
-		Position after = cursor == null ? null : resolveCursor(userId, cursor);
+		Position after = cursor == null ? null : CardCursor.decode(cursor)
+			.orElseThrow(() -> invalid("cursor가 올바르지 않습니다."));
 
 		List<StudyCard> rows = queryRepository.findPage(userId, tag, after, size + 1);
 		boolean hasNext = rows.size() > size;
 		List<StudyCard> cards = hasNext ? rows.subList(0, size) : rows;
-		String nextCursor = hasNext ? cards.get(cards.size() - 1).getId() : null;
+		// 커서에는 카드 id가 아니라 발급 시점의 정렬 위치를 담는다. 카드 id만 담으면 다음 페이지를 읽기 전에 그 카드의
+		// 상태를 바꿨을 때(예: 이해했어요) 위치를 다시 계산해 아직 보지 않은 카드를 건너뛴다(PR #83 리뷰)
+		String nextCursor = hasNext ? CardCursor.encode(positionOf(cards.get(cards.size() - 1))) : null;
 		return new CardListResponse(toResponses(cards), nextCursor);
 	}
 
 	/** 카드에 "다시 보기"/"이해했어요"를 표시하거나 해제한다. 남의·없는 카드는 403. */
 	@Transactional
 	public CardResponse changeStatus(String userId, String cardId, CardStatusRequest request) {
-		requireActiveUser(userId);
 		ReviewStatus status = parseStatus(request == null ? null : request.status());
+		// 사용자 행을 잠가 같은 사용자의 학습 완료(카드 재학습)와 겹치지 않게 한다. 잠금을 얻은 뒤 카드를 읽으므로
+		// 그사이 커밋된 재학습 결과를 보고, 재학습도 이 변경이 커밋된 뒤의 카드를 읽는다(CLAUDE.md 개발 주의사항 8)
+		if (userRepository.findByIdForUpdate(userId).isEmpty()) {
+			throw new ApiException(ErrorCode.TOKEN_INVALID);
+		}
 		StudyCard card = findOwnCard(userId, cardId);
 		card.changeStatus(status);
 		return toResponses(List.of(card)).get(0);
@@ -177,14 +184,8 @@ public class StudyCardService {
 		return rows.stream().collect(Collectors.toMap(id, Function.identity()));
 	}
 
-	private Position resolveCursor(String userId, String cursor) {
-		if (!ULID_FORMAT.matcher(cursor).matches()) {
-			throw invalid("cursor가 올바르지 않습니다.");
-		}
-		return cardRepository.findById(cursor)
-			.filter(card -> card.getUserId().equals(userId))
-			.map(card -> new Position(CardQueryRepository.rank(card), card.getLastStudiedAt(), card.getId()))
-			.orElseThrow(() -> invalid("cursor가 올바르지 않습니다."));
+	private static Position positionOf(StudyCard card) {
+		return new Position(CardQueryRepository.rank(card), card.getLastStudiedAt(), card.getId());
 	}
 
 	private static ReviewStatus parseStatus(String status) {
