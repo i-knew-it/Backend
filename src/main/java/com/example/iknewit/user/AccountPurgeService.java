@@ -20,12 +20,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AccountPurgeService {
 
-	// answers의 자식 → answers → 그 밖에 users를 참조하는 테이블. 새 테이블이 users·answers를 참조하면 여기에 추가해야 한다
+	// answers의 자식 → answers → 그 밖에 users를 참조하는 테이블(study_cards는 answer_id로 answers를 참조하므로 answers의 자식으로 지운다). 새 테이블이 users·answers를 참조하면 여기에 추가해야 한다
 	// (빠뜨리면 외래키 위반으로 그 계정의 삭제가 계속 실패하고 오류 로그가 남는다. AccountDeletionApiTest가 DB의 외래키와 대조한다)
 	static final List<String> ANSWER_CHILD_TABLES = List.of(
-		"answer_feedback_items", "chat_messages", "learning_notes");
+		"answer_feedback_items", "chat_messages", "learning_notes", "study_cards");
 	static final List<String> USER_CHILD_TABLES = List.of(
-		"answers", "study_cards", "daily_question_assignments", "user_levels", "user_streaks",
+		"answers", "daily_question_assignments", "user_levels", "user_streaks",
 		"refresh_tokens", "password_reset_tokens", "user_fcm_tokens", "user_notification_settings",
 		"notification_logs", "free_chat_messages", "free_chat_daily_usage");
 

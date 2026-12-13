@@ -84,6 +84,8 @@ class NoteFlowTest {
 			String answers = "(select id from answers where user_id = ?)";
 			jdbcTemplate.update("delete from learning_notes where answer_id in " + answers, userId);
 			jdbcTemplate.update("delete from ai_usage_logs where answer_id in " + answers, userId);
+			// 학습을 완료하면 스터디 카드가 생기고 카드가 answers를 참조하므로 먼저 지운다
+			jdbcTemplate.update("delete from study_cards where user_id = ?", userId);
 			jdbcTemplate.update("delete from answers where user_id = ?", userId);
 			jdbcTemplate.update("delete from user_streaks where user_id = ?", userId);
 			jdbcTemplate.update("delete from users where id = ?", userId);
