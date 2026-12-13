@@ -103,7 +103,7 @@ public class AuthService {
 	}
 
 	// 원인 예외의 메시지에 위반한 인덱스 이름이 들어 있다(PostgreSQL: duplicate key value violates unique constraint "...")
-	static boolean violatesNicknameIndex(Throwable error) {
+	public static boolean violatesNicknameIndex(Throwable error) {
 		for (Throwable current = error; current != null; current = current.getCause()) {
 			if (current.getMessage() != null && current.getMessage().contains("uq_users_nickname_active")) {
 				return true;

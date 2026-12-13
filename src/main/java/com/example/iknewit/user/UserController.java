@@ -1,7 +1,11 @@
 package com.example.iknewit.user;
 
+import com.example.iknewit.auth.AuthResult;
 import com.example.iknewit.auth.RefreshCookieFactory;
+import com.example.iknewit.auth.dto.TokenResponse;
 import com.example.iknewit.user.dto.DeleteAccountRequest;
+import com.example.iknewit.user.dto.PasswordChangeRequest;
+import com.example.iknewit.user.dto.ProfileUpdateRequest;
 import com.example.iknewit.user.dto.UserResponse;
 import com.example.iknewit.user.dto.UserSettingsRequest;
 import com.example.iknewit.user.dto.UserSettingsResponse;
@@ -31,13 +35,16 @@ public class UserController {
 	private final UserService userService;
 	private final UserSettingsService settingsService;
 	private final AccountDeletionService deletionService;
+	private final AccountProfileService profileService;
 	private final RefreshCookieFactory cookieFactory;
 
 	public UserController(UserService userService, UserSettingsService settingsService,
-		AccountDeletionService deletionService, RefreshCookieFactory cookieFactory) {
+		AccountDeletionService deletionService, AccountProfileService profileService,
+		RefreshCookieFactory cookieFactory) {
 		this.userService = userService;
 		this.settingsService = settingsService;
 		this.deletionService = deletionService;
+		this.profileService = profileService;
 		this.cookieFactory = cookieFactory;
 	}
 
@@ -49,6 +56,35 @@ public class UserController {
 	@GetMapping("/me")
 	public UserResponse me(@AuthenticationPrincipal String userId) {
 		return userService.getMe(userId);
+	}
+
+	@Operation(summary = "프로필 수정(닉네임 변경)",
+		description = "닉네임을 바꿉니다. 규칙은 가입과 같습니다(2~20자, 한글·영문·숫자·밑줄, 활성 계정 안에서 대소문자 구분 없이 유일). "
+			+ "대소문자만 바꾸는 것(Kim → kim)은 됩니다. 지금과 같으면 바꾸지 않고 그대로 200입니다. 바뀐 뒤의 내 정보(GET /users/me와 같은 형식)를 돌려줍니다.")
+	@ApiResponse(responseCode = "200", description = "변경 성공 (바뀐 뒤의 내 정보)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(닉네임 형식 오류)")
+	@ApiResponse(responseCode = "409", description = "NICKNAME_ALREADY_EXISTS(이미 쓰는 닉네임)")
+	@PatchMapping("/me/profile")
+	public UserResponse updateProfile(@AuthenticationPrincipal String userId,
+		@Valid @RequestBody ProfileUpdateRequest request) {
+		profileService.updateProfile(userId, request);
+		return userService.getMe(userId);
+	}
+
+	@Operation(summary = "비밀번호 변경",
+		description = "현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다(새 비밀번호 규칙은 가입과 같음). 구글로 가입한 계정은 비밀번호가 없어 400입니다. "
+			+ "바꾸면 **다른 기기는 모두 로그아웃**되고(비밀번호 재설정 링크도 무효), 이 기기는 새 Access Token과 Refresh 쿠키를 받아 로그인 상태가 유지됩니다. "
+			+ "응답의 accessToken으로 메모리의 토큰을 바꾸세요. 현재 비밀번호 오답은 401이 아니라 400 INVALID_PASSWORD이고, 5번 틀리면 15분간 429입니다.")
+	@ApiResponse(responseCode = "200", description = "변경 성공 (새 Access Token, Refresh 쿠키 교체)")
+	@ApiResponse(responseCode = "400", description = "INVALID_PASSWORD(현재 비밀번호 오답), VALIDATION_ERROR(규칙 위반, 확인 불일치, 지금과 같은 비밀번호, 비밀번호 없는 구글 계정)")
+	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS(현재 비밀번호 5회 오답, 15분 차단, Retry-After)")
+	@PatchMapping("/me/password")
+	public ResponseEntity<TokenResponse> changePassword(@AuthenticationPrincipal String userId,
+		@Valid @RequestBody PasswordChangeRequest request, HttpServletRequest http) {
+		AuthResult result = profileService.changePassword(userId, request, http.getRemoteAddr());
+		return ResponseEntity.ok()
+			.header(HttpHeaders.SET_COOKIE, cookieFactory.create(result.refreshToken()).toString())
+			.body(new TokenResponse(result.accessToken()));
 	}
 
 	@Operation(summary = "내 학습 설정 조회", description = "고른 분야와 분야별 수준을 고른 순서대로 내려줍니다(처음 추가한 분야가 앞). 알림 설정은 /notifications/settings입니다.")
