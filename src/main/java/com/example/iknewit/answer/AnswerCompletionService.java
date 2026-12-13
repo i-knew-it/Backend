@@ -1,6 +1,7 @@
 package com.example.iknewit.answer;
 
 import com.example.iknewit.answer.dto.CompleteResponse;
+import com.example.iknewit.card.StudyCardService;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.note.LearningNote;
@@ -29,15 +30,17 @@ public class AnswerCompletionService {
 	private final UserStreakRepository userStreakRepository;
 	private final LearningNoteRepository noteRepository;
 	private final ApplicationEventPublisher eventPublisher;
+	private final StudyCardService cardService;
 
 	public AnswerCompletionService(UserRepository userRepository, AnswerRepository answerRepository,
 		UserStreakRepository userStreakRepository, LearningNoteRepository noteRepository,
-		ApplicationEventPublisher eventPublisher) {
+		ApplicationEventPublisher eventPublisher, StudyCardService cardService) {
 		this.userRepository = userRepository;
 		this.answerRepository = answerRepository;
 		this.userStreakRepository = userStreakRepository;
 		this.noteRepository = noteRepository;
 		this.eventPublisher = eventPublisher;
+		this.cardService = cardService;
 	}
 
 	/**
@@ -97,13 +100,15 @@ public class AnswerCompletionService {
 
 	/**
 	 * 조건부 UPDATE로 "내가 완료 처리했는지"를 가려서 스트릭이 두 번 반영되지 않게 하고, 처음 완료 처리한 쪽만
-	 * 스트릭을 반영하고 노트를 요청한다. 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다.
+	 * 스트릭을 반영하고 노트를 요청하고 스터디 카드를 만든다(같은 질문의 카드가 있으면 최신 답변으로 갱신).
+	 * 이 UPDATE가 영속성 컨텍스트를 비우므로 스트릭은 그 뒤에 읽는다.
 	 */
 	private boolean markCompleted(String userId, Answer answer) {
 		int changed = answerRepository.transitionLearningStatus(answer.getId(), answer.getStatus(), AnswerStatus.COMPLETED);
 		if (changed == 1) {
 			findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
 			requestNote(userId, answer.getId());
+			cardService.recordLearning(userId, answer, Instant.now());
 		}
 		return changed == 1;
 	}
