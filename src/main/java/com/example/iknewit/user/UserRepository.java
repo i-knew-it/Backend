@@ -19,6 +19,10 @@ public interface UserRepository extends JpaRepository<User, String> {
 	@Query("select count(u) > 0 from User u where lower(u.nickname) = lower(:nickname) and u.deletedAt is null")
 	boolean existsActiveByNickname(@Param("nickname") String nickname);
 
+	// 닉네임 변경용: 나를 뺀 활성 계정 중에 같은 닉네임(대소문자 무시)이 있는지. 나를 빼야 Kim → kim처럼 대소문자만 바꿀 수 있다
+	@Query("select count(u) > 0 from User u where lower(u.nickname) = lower(:nickname) and u.deletedAt is null and u.id <> :userId")
+	boolean existsActiveByNicknameExcept(@Param("nickname") String nickname, @Param("userId") String userId);
+
 	Optional<User> findByEmailAndDeletedAtIsNull(String email);
 
 	Optional<User> findByIdAndDeletedAtIsNull(String id);
