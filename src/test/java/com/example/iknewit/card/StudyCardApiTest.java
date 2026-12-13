@@ -339,6 +339,14 @@ class StudyCardApiTest {
 		cards(user, "?limit=51").andExpect(status().isBadRequest());
 		cards(user, "?cursor=not-a-ulid").andExpect(status().isBadRequest());
 		cards(user, "?cursor=" + UlidCreator.getMonotonicUlid()).andExpect(status().isBadRequest());
+		// 형식은 맞지만 날짜가 DB가 다룰 수 없는 범위인 커서도 500이 아니라 400이다(PR #83 2차 리뷰)
+		for (String time : List.of("+300000-01-01T00:00:00Z", "-300000-01-01T00:00:00Z")) {
+			String raw = "2|" + time + "|" + UlidCreator.getMonotonicUlid();
+			String cursor = java.util.Base64.getUrlEncoder().withoutPadding()
+				.encodeToString(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			cards(user, "?cursor=" + cursor).andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+		}
 	}
 
 	@Test

@@ -18,6 +18,10 @@ final class CardCursor {
 	// base64url 문자만, 길이 상한을 둬서 디코딩 전에 거른다(NUL 등 이상한 값이 DB까지 가지 않게)
 	private static final Pattern FORMAT = Pattern.compile("[A-Za-z0-9_-]{1,120}");
 	private static final Pattern ULID = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}");
+	// 커서에 담길 수 있는 학습 시각의 범위. 서버가 발급한 커서는 항상 이 안이고, 밖의 값(조작한 커서)을 DB에 보내면
+	// PostgreSQL이 "timestamp out of range"로 거부해 처리되지 않는 예외(500)가 된다(PR #83 2차 리뷰, 테스트로 재현)
+	private static final Instant MIN_TIME = Instant.parse("2000-01-01T00:00:00Z");
+	private static final Instant MAX_TIME = Instant.parse("9999-12-31T23:59:59Z");
 
 	private CardCursor() {
 	}
@@ -37,7 +41,11 @@ final class CardCursor {
 			if (parts.length != 3 || !parts[0].matches("[0-3]") || !ULID.matcher(parts[2]).matches()) {
 				return Optional.empty();
 			}
-			return Optional.of(new Position(Integer.parseInt(parts[0]), Instant.parse(parts[1]), parts[2]));
+			Instant studiedAt = Instant.parse(parts[1]);
+			if (studiedAt.isBefore(MIN_TIME) || studiedAt.isAfter(MAX_TIME)) {
+				return Optional.empty();
+			}
+			return Optional.of(new Position(Integer.parseInt(parts[0]), studiedAt, parts[2]));
 		} catch (IllegalArgumentException | DateTimeParseException e) {
 			return Optional.empty();
 		}
