@@ -55,12 +55,21 @@ public class User extends BaseSoftDeleteEntity {
 	@Column(name = "onboarding_completed", nullable = false)
 	private boolean onboardingCompleted;
 
+	// 프로필 이미지의 저장소 key(profile-images/{userId}/{ULID}.{확장자}). 없으면 기본 이미지
+	@Column(name = "profile_image_key", length = 255)
+	private String profileImageKey;
+
 	// 비밀번호 재설정 등으로 비밀번호 해시를 바꾼다 (setter 대신 도메인 메서드)
 	public void changePasswordHash(String passwordHash) {
 		this.passwordHash = passwordHash;
 	}
 
 	// 탈퇴 유예 중에 다른 사람이 같은 닉네임을 가져간 계정을 복구할 때 겹치지 않는 닉네임으로 바꾼다
+	// 프로필 이미지를 바꾸거나(key) 지운다(null)
+	public void changeProfileImageKey(String profileImageKey) {
+		this.profileImageKey = profileImageKey;
+	}
+
 	public void changeNickname(String nickname) {
 		this.nickname = nickname;
 	}

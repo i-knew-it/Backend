@@ -5,6 +5,9 @@ import com.example.iknewit.auth.RefreshCookieFactory;
 import com.example.iknewit.auth.dto.TokenResponse;
 import com.example.iknewit.user.dto.DeleteAccountRequest;
 import com.example.iknewit.user.dto.PasswordChangeRequest;
+import com.example.iknewit.user.dto.ProfileImageConfirmRequest;
+import com.example.iknewit.user.dto.ProfileImageUploadRequest;
+import com.example.iknewit.user.dto.ProfileImageUploadResponse;
 import com.example.iknewit.user.dto.ProfileUpdateRequest;
 import com.example.iknewit.user.dto.UserResponse;
 import com.example.iknewit.user.dto.UserSettingsRequest;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -36,15 +40,17 @@ public class UserController {
 	private final UserSettingsService settingsService;
 	private final AccountDeletionService deletionService;
 	private final AccountProfileService profileService;
+	private final ProfileImageService profileImageService;
 	private final RefreshCookieFactory cookieFactory;
 
 	public UserController(UserService userService, UserSettingsService settingsService,
 		AccountDeletionService deletionService, AccountProfileService profileService,
-		RefreshCookieFactory cookieFactory) {
+		ProfileImageService profileImageService, RefreshCookieFactory cookieFactory) {
 		this.userService = userService;
 		this.settingsService = settingsService;
 		this.deletionService = deletionService;
 		this.profileService = profileService;
+		this.profileImageService = profileImageService;
 		this.cookieFactory = cookieFactory;
 	}
 
@@ -69,6 +75,40 @@ public class UserController {
 		@Valid @RequestBody ProfileUpdateRequest request) {
 		profileService.updateProfile(userId, request);
 		return userService.getMe(userId);
+	}
+
+	@Operation(summary = "프로필 이미지 업로드 주소 받기",
+		description = "올릴 이미지의 형식(image/png·image/jpeg·image/webp)과 크기(바이트, 2MB 이하)를 보내면 저장소에 직접 올릴 수 있는 "
+			+ "업로드 주소(uploadUrl, 5분 유효)를 줍니다. 프론트는 uploadUrl로 PUT 요청을 보내되 Content-Type 헤더를 contentType과 똑같이, "
+			+ "본문은 말한 크기의 파일 그대로 보내야 합니다(다르면 저장소가 거절). 올린 뒤 응답의 key로 PUT /users/me/profile-image를 호출하세요.")
+	@ApiResponse(responseCode = "200", description = "발급 성공")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(지원하지 않는 형식, 크기 범위 밖)")
+	@ApiResponse(responseCode = "503", description = "STORAGE_UNAVAILABLE(저장소가 설정되지 않음)")
+	@PostMapping("/me/profile-image/upload-url")
+	public ProfileImageUploadResponse profileImageUploadUrl(@AuthenticationPrincipal String userId,
+		@Valid @RequestBody ProfileImageUploadRequest request) {
+		return profileImageService.requestUpload(userId, request);
+	}
+
+	@Operation(summary = "프로필 이미지 저장",
+		description = "업로드를 마친 key로 프로필 이미지를 바꿉니다. 서버가 실제 파일의 형식·크기를 확인하고(맞지 않으면 그 파일을 지우고 400) "
+			+ "정식 경로로 옮깁니다. 이전 이미지는 지워집니다. 바뀐 내 정보(profileImageUrl 포함)를 돌려줍니다.")
+	@ApiResponse(responseCode = "200", description = "변경 성공 (바뀐 내 정보)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(내 업로드 key가 아님, 파일이 없음, 형식·크기가 맞지 않음)")
+	@ApiResponse(responseCode = "503", description = "STORAGE_UNAVAILABLE(저장소가 설정되지 않음)")
+	@PutMapping("/me/profile-image")
+	public UserResponse confirmProfileImage(@AuthenticationPrincipal String userId,
+		@Valid @RequestBody ProfileImageConfirmRequest request) {
+		profileImageService.confirm(userId, request.key());
+		return userService.getMe(userId);
+	}
+
+	@Operation(summary = "프로필 이미지 삭제", description = "기본 이미지로 돌아갑니다. 이미지가 없어도 204입니다.")
+	@ApiResponse(responseCode = "204", description = "삭제 완료")
+	@DeleteMapping("/me/profile-image")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void removeProfileImage(@AuthenticationPrincipal String userId) {
+		profileImageService.remove(userId);
 	}
 
 	@Operation(summary = "비밀번호 변경",
