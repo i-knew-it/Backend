@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 마이페이지 학습 현황(통계·잔디). */
@@ -60,8 +61,10 @@ public class StatsService {
 	/**
 	 * 총 학습일·총 답변 수·스트릭·분야별 성취도·약한 분야. 분야는 지금 학습 설정의 분야(설정 순서)를 먼저, 설정에서 뺐지만
 	 * 학습한 적 있는 분야를 뒤에(이름순) 둔다. 설정에 있지만 아직 학습하지 않은 분야는 0으로 나온다.
+	 * 여러 집계 조회가 한 스냅샷을 보도록 REPEATABLE READ로 읽는다. 기본(READ COMMITTED)이면 조회 사이에 학습 완료가
+	 * 커밋될 때 한 응답 안에 learnedCount 0과 accuracy 1.0처럼 서로 맞지 않는 값이 섞일 수 있다(PR #85 리뷰)
 	 */
-	@Transactional(readOnly = true)
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 	public UserStatsResponse getStats(String userId) {
 		User user = requireActiveUser(userId);
 		LocalDate today = LocalDate.now(ZoneId.of(user.getTimezone()));
