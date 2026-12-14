@@ -83,23 +83,35 @@ public class ProfileImageService {
 			.orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_ERROR, "업로드한 이미지를 찾을 수 없습니다. 다시 올려주세요."));
 		String extension = matcher.group(2);
 		if (stored.size() < 1 || stored.size() > MAX_SIZE || !extension.equals(EXTENSIONS.get(stored.contentType()))) {
-			storage.delete(key);
+			// 맞지 않는 파일은 이 요청이 롤백될 때 지운다. 바로 지우다 저장소 오류가 나면 약속한 400 대신 500이 되기 때문이다
+			cleanup.register(List.of(), List.of(key));
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미지는 png, jpeg, webp 형식의 2MB 이하 파일만 쓸 수 있습니다.");
 		}
 
 		String finalKey = "profile-images/" + userId + "/" + matcher.group(1) + "." + extension;
-		storage.copy(key, finalKey);
 		String previous = user.getProfileImageKey();
+		// 정리는 복사보다 먼저 등록한다. 복사 응답을 못 받고 예외가 나도 대상 파일이 이미 만들어졌을 수 있어서다(롤백 때 지움)
+		if (finalKey.equals(previous)) {
+			// 같은 key를 다시 확정(pending 삭제 실패 뒤 재요청, 아직 유효한 업로드 주소로 다시 올림): 대상이 지금 이미지 자체라
+			// 커밋·롤백 어느 쪽에서도 지우면 안 된다. 새로 확인한 파일로 덮어쓰고 pending만 커밋 뒤에 지운다
+			cleanup.register(List.of(key), List.of());
+		} else {
+			// 커밋되면 pending 파일과 이전 이미지를, 롤백되면 복사한 파일을 지운다
+			cleanup.register(Arrays.asList(key, previous), List.of(finalKey));
+		}
+		storage.copy(key, finalKey);
 		user.changeProfileImageKey(finalKey);
-		// 커밋되면 pending 파일과 이전 이미지를, 롤백되면 방금 복사한 파일을 지운다
-		cleanup.register(Arrays.asList(key, previous), List.of(finalKey));
 	}
 
-	/** 프로필 이미지를 지우고 기본 이미지로 돌아간다. 파일은 커밋 뒤에 지운다. 이미지가 없어도 성공이다. */
+	/**
+	 * 프로필 이미지를 지우고 기본 이미지로 돌아간다. 파일은 커밋 뒤에 지운다. 이미지가 없어도 성공이다.
+	 * 저장소가 꺼져 있으면 503이다(DB key만 지우면 파일을 지울 방법이 사라진다).
+	 */
 	@Transactional
 	public void remove(String userId) {
 		User user = userRepository.findByIdForUpdate(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
+		requireEnabled();
 		String previous = user.getProfileImageKey();
 		if (previous == null) {
 			return;

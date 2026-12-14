@@ -1,10 +1,12 @@
 package com.example.iknewit.user;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -180,7 +182,7 @@ class ProfileImageApiTest {
 	}
 
 	@Test
-	void 파일이_없거나_형식_크기가_다르면_400이고_맞지_않는_파일은_지운다() throws Exception {
+	void 파일이_없거나_형식_크기가_다르면_400이고_맞지_않는_파일은_롤백_때_지운다() throws Exception {
 		User user = saveUser();
 		String missing = pendingKey(user, "png");
 		when(storage.head(missing)).thenReturn(Optional.empty());
@@ -188,15 +190,75 @@ class ProfileImageApiTest {
 		when(storage.head(wrongType)).thenReturn(Optional.of(new StoredObject(1000, "image/jpeg")));
 		String tooBig = pendingKey(user, "webp");
 		when(storage.head(tooBig)).thenReturn(Optional.of(new StoredObject(3_000_000, "image/webp")));
+		// 삭제가 저장소 오류로 실패해도 응답은 약속한 400이어야 한다(PR #86 리뷰)
+		doThrow(new RuntimeException("storage down")).when(storage).delete(tooBig);
+		TestTransaction.flagForCommit();
+		TestTransaction.end();
+		try {
+			// 요청은 자기 트랜잭션에서 롤백되고, 롤백 정리가 맞지 않는 파일을 지운다
+			confirm(user, missing).andExpect(status().isBadRequest());
+			confirm(user, wrongType).andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+			confirm(user, tooBig).andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
 
-		confirm(user, missing).andExpect(status().isBadRequest());
-		confirm(user, wrongType).andExpect(status().isBadRequest());
-		confirm(user, tooBig).andExpect(status().isBadRequest());
+			verify(storage).delete(wrongType);
+			verify(storage).delete(tooBig);
+			verify(storage, never()).delete(missing);
+			verify(storage, never()).copy(anyString(), anyString());
+			assertThat(storedKey(user)).isNull();
+		} finally {
+			jdbcTemplate.update("delete from users where id = ?", user.getId());
+		}
+	}
 
-		verify(storage).delete(wrongType);
-		verify(storage).delete(tooBig);
-		verify(storage, never()).copy(anyString(), anyString());
-		assertThat(storedKey(user)).isNull();
+	@Test
+	void 같은_key를_다시_확정해도_지금_이미지를_지우지_않는다() throws Exception {
+		User user = saveUser();
+		String key = pendingKey(user, "png");
+		String finalKey = key.replace("pending/", "profile-images/");
+		// 이미 이 key로 확정했는데 pending 파일이 남아 있는 상태(pending 삭제 실패, 유효한 업로드 주소로 다시 올림)
+		jdbcTemplate.update("update users set profile_image_key = ? where id = ?", finalKey, user.getId());
+		entityManager.clear();
+		when(storage.head(key)).thenReturn(Optional.of(new StoredObject(1000, "image/png")));
+		TestTransaction.flagForCommit();
+		TestTransaction.end();
+		try {
+			confirm(user, key).andExpect(status().isOk());
+
+			verify(storage).copy(key, finalKey);
+			verify(storage).delete(key);
+			verify(storage, never()).delete(finalKey);
+			assertThat(storedKey(user)).isEqualTo(finalKey);
+		} finally {
+			jdbcTemplate.update("delete from users where id = ?", user.getId());
+		}
+	}
+
+	@Test
+	void 복사가_실패하면_롤백_때_대상_파일을_지우고_이전_이미지는_그대로다() throws Exception {
+		User user = saveUser();
+		String previous = "profile-images/" + user.getId() + "/" + UlidCreator.getMonotonicUlid() + ".jpg";
+		jdbcTemplate.update("update users set profile_image_key = ? where id = ?", previous, user.getId());
+		entityManager.clear();
+		String key = pendingKey(user, "png");
+		String finalKey = key.replace("pending/", "profile-images/");
+		when(storage.head(key)).thenReturn(Optional.of(new StoredObject(1000, "image/png")));
+		// 복사 응답을 못 받은 경우: 대상 파일이 만들어졌을 수도 있다
+		doThrow(new RuntimeException("copy response lost")).when(storage).copy(key, finalKey);
+		TestTransaction.flagForCommit();
+		TestTransaction.end();
+		try {
+			// 처리되지 않은 저장소 예외(실제 서버에서는 500). MockMvc는 그대로 던진다
+			assertThatThrownBy(() -> confirm(user, key)).hasRootCauseMessage("copy response lost");
+
+			verify(storage).delete(finalKey);
+			verify(storage, never()).delete(previous);
+			verify(storage, never()).delete(key);
+			assertThat(storedKey(user)).isEqualTo(previous);
+		} finally {
+			jdbcTemplate.update("delete from users where id = ?", user.getId());
+		}
 	}
 
 	@Test
@@ -236,6 +298,20 @@ class ProfileImageApiTest {
 		assertThat(storedKey(user)).isNull();
 		mockMvc.perform(delete("/users/me/profile-image").header(HttpHeaders.AUTHORIZATION, bearer(user)))
 			.andExpect(status().isNoContent());
+	}
+
+	@Test
+	void 저장소가_꺼져_있으면_이미지_삭제도_503이고_key는_그대로다() throws Exception {
+		when(storage.enabled()).thenReturn(false);
+		User user = saveUser();
+		String image = "profile-images/" + user.getId() + "/" + UlidCreator.getMonotonicUlid() + ".png";
+		jdbcTemplate.update("update users set profile_image_key = ? where id = ?", image, user.getId());
+		entityManager.clear();
+
+		mockMvc.perform(delete("/users/me/profile-image").header(HttpHeaders.AUTHORIZATION, bearer(user)))
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("STORAGE_UNAVAILABLE"));
+		assertThat(storedKey(user)).isEqualTo(image);
 	}
 
 	@Test
