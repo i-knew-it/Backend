@@ -22,7 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 프로필 이미지. 브라우저가 서버가 발급한 업로드 주소(Presigned PUT)로 저장소에 직접 올리고, 확인 요청에서 서버가 실제 파일을
  * 검사한 뒤 정식 경로로 옮겨 저장한다.
  * - 업로드는 pending/{userId}/{ULID}.{확장자}에 한다. 확인되지 않은 업로드는 저장소의 수명 주기 규칙이 하루 뒤 지운다
- * - 확인되면 profile-images/{userId}/{ULID}.{확장자}로 복사하고 DB에 key를 저장한다. 이전 이미지와 pending 파일은 커밋 뒤에 지운다
+ * - 확인되면 profile-images/{userId}/{새 ULID}.{확장자}로 복사하고 DB에 key를 저장한다. 이전 이미지와 pending 파일은 커밋 뒤에 지운다
+ * - 정식 key는 확인할 때마다 새로 만든다. 같은 업로드를 다시 확인해도 지금 이미지를 덮어쓰지 않아서, 그 요청이 롤백되면 이전 이미지가 그대로 남는다
  * - 버킷은 비공개이고 읽기는 짧은 Presigned GET 주소로 준다(GET /users/me의 profileImageUrl)
  */
 @Service
@@ -74,31 +75,27 @@ public class ProfileImageService {
 		User user = userRepository.findByIdForUpdate(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		requireEnabled();
-		Matcher matcher = Pattern.compile("pending/" + Pattern.quote(userId) + "/(" + ULID + ")\\." + EXT)
+		Matcher matcher = Pattern.compile("pending/" + Pattern.quote(userId) + "/" + ULID + "\\." + EXT)
 			.matcher(key == null ? "" : key);
 		if (!matcher.matches()) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "업로드한 이미지 정보가 올바르지 않습니다.");
 		}
 		StoredObject stored = storage.head(key)
 			.orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_ERROR, "업로드한 이미지를 찾을 수 없습니다. 다시 올려주세요."));
-		String extension = matcher.group(2);
+		String extension = matcher.group(1);
 		if (stored.size() < 1 || stored.size() > MAX_SIZE || !extension.equals(EXTENSIONS.get(stored.contentType()))) {
 			// 맞지 않는 파일은 이 요청이 롤백될 때 지운다. 바로 지우다 저장소 오류가 나면 약속한 400 대신 500이 되기 때문이다
 			cleanup.register(List.of(), List.of(key));
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미지는 png, jpeg, webp 형식의 2MB 이하 파일만 쓸 수 있습니다.");
 		}
 
-		String finalKey = "profile-images/" + userId + "/" + matcher.group(1) + "." + extension;
+		// 정식 key는 매번 새 ULID로 만든다. pending의 ULID를 그대로 쓰면 같은 업로드를 다시 확인할 때 지금 이미지를 덮어써서,
+		// 그 뒤 롤백되면 DB는 이전 key를 가리키는데 내용은 새 파일로 바뀐 채 되돌릴 수 없다(PR #86 2차 리뷰)
+		String finalKey = "profile-images/" + userId + "/" + UlidCreator.getMonotonicUlid() + "." + extension;
 		String previous = user.getProfileImageKey();
-		// 정리는 복사보다 먼저 등록한다. 복사 응답을 못 받고 예외가 나도 대상 파일이 이미 만들어졌을 수 있어서다(롤백 때 지움)
-		if (finalKey.equals(previous)) {
-			// 같은 key를 다시 확정(pending 삭제 실패 뒤 재요청, 아직 유효한 업로드 주소로 다시 올림): 대상이 지금 이미지 자체라
-			// 커밋·롤백 어느 쪽에서도 지우면 안 된다. 새로 확인한 파일로 덮어쓰고 pending만 커밋 뒤에 지운다
-			cleanup.register(List.of(key), List.of());
-		} else {
-			// 커밋되면 pending 파일과 이전 이미지를, 롤백되면 복사한 파일을 지운다
-			cleanup.register(Arrays.asList(key, previous), List.of(finalKey));
-		}
+		// 정리는 복사보다 먼저 등록한다. 복사 응답을 못 받고 예외가 나도 대상 파일이 이미 만들어졌을 수 있어서다.
+		// 커밋되면 pending 파일과 이전 이미지를, 롤백되면 복사한 파일을 지운다(finalKey는 새 key라 previous와 겹치지 않는다)
+		cleanup.register(Arrays.asList(key, previous), List.of(finalKey));
 		storage.copy(key, finalKey);
 		user.changeProfileImageKey(finalKey);
 	}

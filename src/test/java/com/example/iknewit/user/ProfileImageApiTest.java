@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -160,10 +161,12 @@ class ProfileImageApiTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.profileImageUrl").value(READ_URL));
 
-		String finalKey = key.replace("pending/", "profile-images/");
-		verify(storage).copy(key, finalKey);
 		entityManager.flush();
-		assertThat(storedKey(user)).isEqualTo(finalKey);
+		String finalKey = storedKey(user);
+		// 정식 key는 pending과 다른 새 ULID다
+		assertThat(finalKey).matches("profile-images/" + user.getId() + "/[0-9A-Z]{26}\\.png")
+			.isNotEqualTo(key.replace("pending/", "profile-images/"));
+		verify(storage).copy(key, finalKey);
 		mockMvc.perform(get("/users/me").header(HttpHeaders.AUTHORIZATION, bearer(user)))
 			.andExpect(jsonPath("$.profileImageUrl").value(READ_URL));
 	}
@@ -213,23 +216,25 @@ class ProfileImageApiTest {
 	}
 
 	@Test
-	void 같은_key를_다시_확정해도_지금_이미지를_지우지_않는다() throws Exception {
+	void 같은_업로드를_다시_확정하면_새_경로로_복사하고_지금_이미지를_덮어쓰지_않는다() throws Exception {
 		User user = saveUser();
 		String key = pendingKey(user, "png");
-		String finalKey = key.replace("pending/", "profile-images/");
-		// 이미 이 key로 확정했는데 pending 파일이 남아 있는 상태(pending 삭제 실패, 유효한 업로드 주소로 다시 올림)
-		jdbcTemplate.update("update users set profile_image_key = ? where id = ?", finalKey, user.getId());
-		entityManager.clear();
 		when(storage.head(key)).thenReturn(Optional.of(new StoredObject(1000, "image/png")));
 		TestTransaction.flagForCommit();
 		TestTransaction.end();
 		try {
+			// pending 삭제가 실패했거나 아직 유효한 업로드 주소로 다시 올려서 같은 key를 두 번 확정한다
 			confirm(user, key).andExpect(status().isOk());
+			String first = storedKey(user);
+			confirm(user, key).andExpect(status().isOk());
+			String second = storedKey(user);
 
-			verify(storage).copy(key, finalKey);
-			verify(storage).delete(key);
-			verify(storage, never()).delete(finalKey);
-			assertThat(storedKey(user)).isEqualTo(finalKey);
+			assertThat(second).isNotEqualTo(first);
+			verify(storage).copy(key, first);
+			verify(storage).copy(key, second);
+			// 지금 이미지(first)에 복사하지 않으므로 두 번째 요청이 롤백돼도 first는 그대로다. 커밋됐으니 first는 지운다
+			verify(storage).delete(first);
+			verify(storage, never()).delete(second);
 		} finally {
 			jdbcTemplate.update("delete from users where id = ?", user.getId());
 		}
@@ -242,17 +247,18 @@ class ProfileImageApiTest {
 		jdbcTemplate.update("update users set profile_image_key = ? where id = ?", previous, user.getId());
 		entityManager.clear();
 		String key = pendingKey(user, "png");
-		String finalKey = key.replace("pending/", "profile-images/");
 		when(storage.head(key)).thenReturn(Optional.of(new StoredObject(1000, "image/png")));
 		// 복사 응답을 못 받은 경우: 대상 파일이 만들어졌을 수도 있다
-		doThrow(new RuntimeException("copy response lost")).when(storage).copy(key, finalKey);
+		doThrow(new RuntimeException("copy response lost")).when(storage).copy(eq(key), anyString());
 		TestTransaction.flagForCommit();
 		TestTransaction.end();
 		try {
 			// 처리되지 않은 저장소 예외(실제 서버에서는 500). MockMvc는 그대로 던진다
 			assertThatThrownBy(() -> confirm(user, key)).hasRootCauseMessage("copy response lost");
 
-			verify(storage).delete(finalKey);
+			ArgumentCaptor<String> target = ArgumentCaptor.forClass(String.class);
+			verify(storage).copy(eq(key), target.capture());
+			verify(storage).delete(target.getValue());
 			verify(storage, never()).delete(previous);
 			verify(storage, never()).delete(key);
 			assertThat(storedKey(user)).isEqualTo(previous);
@@ -277,7 +283,7 @@ class ProfileImageApiTest {
 
 			verify(storage).delete(key);
 			verify(storage).delete(previous);
-			verify(storage, never()).delete(key.replace("pending/", "profile-images/"));
+			verify(storage, never()).delete(storedKey(user));
 		} finally {
 			jdbcTemplate.update("delete from users where id = ?", user.getId());
 		}
