@@ -1,5 +1,8 @@
 package com.example.iknewit.user;
 
+import com.example.iknewit.storage.ObjectStorage;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.user.dto.StreakResponse;
@@ -14,10 +17,15 @@ public class UserService {
 
 	private final UserRepository userRepository;
 	private final UserStreakRepository userStreakRepository;
+	private final ObjectStorage storage;
+	private final Duration readUrlTtl;
 
-	public UserService(UserRepository userRepository, UserStreakRepository userStreakRepository) {
+	public UserService(UserRepository userRepository, UserStreakRepository userStreakRepository, ObjectStorage storage,
+		@Value("${storage.read-url-ttl:PT1H}") Duration readUrlTtl) {
 		this.userRepository = userRepository;
 		this.userStreakRepository = userStreakRepository;
+		this.storage = storage;
+		this.readUrlTtl = readUrlTtl;
 	}
 
 	@Transactional(readOnly = true)
@@ -31,6 +39,14 @@ public class UserService {
 		StreakResponse streak = userStreakRepository.findByUserId(userId)
 			.map(found -> StreakResponse.of(found, today))
 			.orElse(StreakResponse.empty());
-		return UserResponse.from(user, streak);
+		return UserResponse.from(user, streak, profileImageUrl(user));
+	}
+
+	// 이미지가 없거나 저장소가 꺼져 있으면 null. 주소는 서명만 하므로 저장소에 요청을 보내지 않는다
+	private String profileImageUrl(User user) {
+		if (user.getProfileImageKey() == null || !storage.enabled()) {
+			return null;
+		}
+		return storage.presignRead(user.getProfileImageKey(), readUrlTtl).toString();
 	}
 }

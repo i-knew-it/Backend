@@ -1,5 +1,6 @@
 package com.example.iknewit.user;
 
+import com.example.iknewit.storage.StorageCleanup;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -31,10 +32,12 @@ public class AccountPurgeService {
 
 	private final UserRepository userRepository;
 	private final JdbcTemplate jdbcTemplate;
+	private final StorageCleanup storageCleanup;
 
-	public AccountPurgeService(UserRepository userRepository, JdbcTemplate jdbcTemplate) {
+	public AccountPurgeService(UserRepository userRepository, JdbcTemplate jdbcTemplate, StorageCleanup storageCleanup) {
 		this.userRepository = userRepository;
 		this.jdbcTemplate = jdbcTemplate;
+		this.storageCleanup = storageCleanup;
 	}
 
 	/** 유예가 끝난 계정(오래된 순, 최대 limit건). */
@@ -72,6 +75,8 @@ public class AccountPurgeService {
 			jdbcTemplate.update("delete from " + table + " where user_id = ?", userId);
 		}
 		jdbcTemplate.update("delete from users where id = ?", userId);
+		// 프로필 이미지 파일은 계정 삭제가 커밋된 뒤에 지운다(롤백되면 그대로 둔다)
+		storageCleanup.register(java.util.Arrays.asList(target.get().getProfileImageKey()), List.of());
 		return true;
 	}
 }

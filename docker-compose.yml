@@ -20,5 +20,18 @@ services:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
 
+  # 로컬 개발용 S3 호환 저장소(프로필 이미지). 운영은 AWS S3를 쓰고 코드는 같다(접속 주소만 설정으로 바꿈)
+  # API http://localhost:9000 (이 PC에서만 접근되도록 127.0.0.1에 바인딩). 버킷 iknewit-local은 기동할 때 자동으로 만든다.
+  # 키 검사를 하지 않아 STORAGE_ACCESS_KEY/SECRET_KEY는 아무 값이나 넣으면 된다. 파일은 컨테이너를 지우면 사라진다(로컬 확인용).
+  # MinIO는 2025년부터 Docker Hub에 커뮤니티 이미지를 올리지 않아 받을 수 없어서 이것으로 바꿨다(2026-12-14)
+  # 수명 주기 규칙(확인 전 업로드 pending/ 자동 삭제)은 지원하지 않는다. 운영 S3에는 콘솔에서 건다(CLAUDE.md 배포 전 체크리스트)
+  s3:
+    image: adobe/s3mock
+    container_name: iknewit-s3
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ${STORAGE_BUCKET:-iknewit-local}
+    ports:
+      - "127.0.0.1:9000:9090"
+
 volumes:
   postgres-data:

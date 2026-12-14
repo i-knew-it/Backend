@@ -137,6 +137,18 @@ firebase:
   # 알림 발송을 끈 채로 기동한다(로컬 개발·테스트). 파일 자체는 저장소에 넣지 않는다
   credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
 
+storage:
+  # 프로필 이미지 저장소. bucket이 비어 있으면 저장소를 쓰지 않고(이미지 API는 503) 기동한다(테스트 기본값)
+  # 로컬: endpoint=MinIO 주소(http://localhost:9000) + access/secret-key. 운영: endpoint·키를 비우면 AWS S3 + EC2 역할(IAM) 자격 증명
+  endpoint: ${STORAGE_ENDPOINT:}
+  bucket: ${STORAGE_BUCKET:}
+  region: ${STORAGE_REGION:ap-northeast-2}
+  access-key: ${STORAGE_ACCESS_KEY:}
+  secret-key: ${STORAGE_SECRET_KEY:}
+  # 업로드 주소(Presigned PUT)와 이미지 읽기 주소(Presigned GET)의 유효 시간
+  upload-url-ttl: PT5M
+  read-url-ttl: PT1H
+
 account:
   deletion:
     # 탈퇴 후 복구할 수 있는 기간. 지나면 완전 삭제 스케줄러가 모든 학습 데이터를 지운다

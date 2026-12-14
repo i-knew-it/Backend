@@ -20,6 +20,7 @@ repositories {
 dependencyManagement {
 	imports {
 		mavenBom 'org.springframework.ai:spring-ai-bom:2.1.0'
+		mavenBom 'software.amazon.awssdk:bom:2.60.4'
 	}
 }
 
@@ -39,6 +40,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-mail'
 	// FCM Web Push 발송 (Firebase Admin SDK)
 	implementation 'com.google.firebase:firebase-admin:9.12.0'
+	// 프로필 이미지 저장소 (AWS S3, 로컬은 S3 호환 MinIO). 업로드는 Presigned URL로 브라우저가 직접 올린다
+	implementation 'software.amazon.awssdk:s3'
 	// 로그인 시도 제한용 인메모리 캐시 (버전은 Boot 관리)
 	implementation 'com.github.ben-manes.caffeine:caffeine'
 

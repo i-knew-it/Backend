@@ -1,0 +1,122 @@
+package com.example.iknewit.user;
+
+import com.example.iknewit.common.exception.ApiException;
+import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.storage.ObjectStorage;
+import com.example.iknewit.storage.ObjectStorage.StoredObject;
+import com.example.iknewit.storage.StorageCleanup;
+import com.example.iknewit.user.dto.ProfileImageUploadRequest;
+import com.example.iknewit.user.dto.ProfileImageUploadResponse;
+import com.github.f4b6a3.ulid.UlidCreator;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 프로필 이미지. 브라우저가 서버가 발급한 업로드 주소(Presigned PUT)로 저장소에 직접 올리고, 확인 요청에서 서버가 실제 파일을
+ * 검사한 뒤 정식 경로로 옮겨 저장한다.
+ * - 업로드는 pending/{userId}/{ULID}.{확장자}에 한다. 확인되지 않은 업로드는 저장소의 수명 주기 규칙이 하루 뒤 지운다
+ * - 확인되면 profile-images/{userId}/{ULID}.{확장자}로 복사하고 DB에 key를 저장한다. 이전 이미지와 pending 파일은 커밋 뒤에 지운다
+ * - 버킷은 비공개이고 읽기는 짧은 Presigned GET 주소로 준다(GET /users/me의 profileImageUrl)
+ */
+@Service
+public class ProfileImageService {
+
+	static final long MAX_SIZE = 2L * 1024 * 1024;
+	// 받는 형식과 저장할 확장자
+	static final Map<String, String> EXTENSIONS = Map.of("image/png", "png", "image/jpeg", "jpg", "image/webp", "webp");
+	private static final String ULID = "[0-9A-HJKMNP-TV-Z]{26}";
+	private static final String EXT = "(png|jpg|webp)";
+
+	private final UserRepository userRepository;
+	private final ObjectStorage storage;
+	private final StorageCleanup cleanup;
+	private final Duration uploadTtl;
+
+	public ProfileImageService(UserRepository userRepository, ObjectStorage storage, StorageCleanup cleanup,
+		@Value("${storage.upload-url-ttl:PT5M}") Duration uploadTtl) {
+		this.userRepository = userRepository;
+		this.storage = storage;
+		this.cleanup = cleanup;
+		this.uploadTtl = uploadTtl;
+	}
+
+	/** 업로드 주소 발급. 형식·크기를 서명에 넣어서 그 형식·크기로만 올릴 수 있다. */
+	@Transactional(readOnly = true)
+	public ProfileImageUploadResponse requestUpload(String userId, ProfileImageUploadRequest request) {
+		requireActiveUser(userId);
+		requireEnabled();
+		String extension = EXTENSIONS.get(request.contentType());
+		if (extension == null) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미지는 png, jpeg, webp만 올릴 수 있습니다.");
+		}
+		if (request.size() < 1 || request.size() > MAX_SIZE) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미지는 2MB 이하여야 합니다.");
+		}
+		String key = "pending/" + userId + "/" + UlidCreator.getMonotonicUlid() + "." + extension;
+		return new ProfileImageUploadResponse(
+			storage.presignUpload(key, request.contentType(), request.size(), uploadTtl).toString(),
+			key, request.contentType(), uploadTtl.toSeconds());
+	}
+
+	/**
+	 * 올린 파일을 확인하고 프로필 이미지로 정한다. key는 내 pending 경로여야 하고, 실제 파일이 있고 형식·크기가 맞아야 한다
+	 * (맞지 않으면 그 파일을 지우고 400). 사용자 행을 잠가 같은 사용자의 변경이 겹치지 않게 한다.
+	 */
+	@Transactional
+	public void confirm(String userId, String key) {
+		User user = userRepository.findByIdForUpdate(userId)
+			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
+		requireEnabled();
+		Matcher matcher = Pattern.compile("pending/" + Pattern.quote(userId) + "/(" + ULID + ")\\." + EXT)
+			.matcher(key == null ? "" : key);
+		if (!matcher.matches()) {
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "업로드한 이미지 정보가 올바르지 않습니다.");
+		}
+		StoredObject stored = storage.head(key)
+			.orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_ERROR, "업로드한 이미지를 찾을 수 없습니다. 다시 올려주세요."));
+		String extension = matcher.group(2);
+		if (stored.size() < 1 || stored.size() > MAX_SIZE || !extension.equals(EXTENSIONS.get(stored.contentType()))) {
+			storage.delete(key);
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "이미지는 png, jpeg, webp 형식의 2MB 이하 파일만 쓸 수 있습니다.");
+		}
+
+		String finalKey = "profile-images/" + userId + "/" + matcher.group(1) + "." + extension;
+		storage.copy(key, finalKey);
+		String previous = user.getProfileImageKey();
+		user.changeProfileImageKey(finalKey);
+		// 커밋되면 pending 파일과 이전 이미지를, 롤백되면 방금 복사한 파일을 지운다
+		cleanup.register(Arrays.asList(key, previous), List.of(finalKey));
+	}
+
+	/** 프로필 이미지를 지우고 기본 이미지로 돌아간다. 파일은 커밋 뒤에 지운다. 이미지가 없어도 성공이다. */
+	@Transactional
+	public void remove(String userId) {
+		User user = userRepository.findByIdForUpdate(userId)
+			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
+		String previous = user.getProfileImageKey();
+		if (previous == null) {
+			return;
+		}
+		user.changeProfileImageKey(null);
+		cleanup.register(List.of(previous), List.of());
+	}
+
+	private void requireEnabled() {
+		if (!storage.enabled()) {
+			throw new ApiException(ErrorCode.STORAGE_UNAVAILABLE);
+		}
+	}
+
+	private void requireActiveUser(String userId) {
+		if (userRepository.findByIdAndDeletedAtIsNull(userId).isEmpty()) {
+			throw new ApiException(ErrorCode.TOKEN_INVALID);
+		}
+	}
+}
