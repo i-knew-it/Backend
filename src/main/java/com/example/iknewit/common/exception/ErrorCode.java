@@ -44,6 +44,12 @@ public enum ErrorCode {
 	// AI 호출이 실패하면 아무것도 저장하지 않으므로 같은 메시지를 그대로 다시 보내면 된다
 	AI_CHAT_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "AI 응답을 가져오지 못했습니다. 잠시 후 다시 시도해주세요."),
 	STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "지금은 이미지를 올릴 수 없습니다. 잠시 후 다시 시도해주세요."),
+	// 스터디 그룹
+	INVALID_INVITE_CODE(HttpStatus.BAD_REQUEST, "초대 코드가 올바르지 않습니다. 코드를 다시 확인해주세요."),
+	ALREADY_GROUP_MEMBER(HttpStatus.CONFLICT, "이미 참여 중인 그룹입니다."),
+	GROUP_FULL(HttpStatus.CONFLICT, "그룹 정원이 가득 찼습니다."),
+	GROUP_JOIN_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "그룹은 최대 5개까지 참여할 수 있습니다."),
+	GROUP_CREATE_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "그룹은 최대 3개까지 만들 수 있습니다."),
 	// 메일 확인 코드: 없음·만료·5회 초과·불일치를 구분하지 않는다
 	// 가입에 이메일 인증 토큰이 없거나 만료·위조됐거나 가입 이메일과 다름(구분하지 않음, 다시 인증해야 함)
 	EMAIL_VERIFICATION_REQUIRED(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다. 인증번호를 받아 이메일을 인증해주세요."),

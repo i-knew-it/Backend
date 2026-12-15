@@ -8,6 +8,7 @@ import com.example.iknewit.auth.emailcode.EmailCodeService.IssueResult;
 import com.example.iknewit.auth.ratelimit.AuthRateLimiter;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
+import com.example.iknewit.group.GroupOwnership;
 import com.example.iknewit.notification.UserFcmTokenRepository;
 import com.example.iknewit.user.dto.DeleteAccountRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -32,10 +33,12 @@ public class AccountDeletionService {
 	private final EmailCodeService emailCodeService;
 	private final PasswordEncoder passwordEncoder;
 	private final AuthRateLimiter rateLimiter;
+	private final GroupOwnership groupOwnership;
 
 	public AccountDeletionService(UserRepository userRepository, RefreshTokenRepository refreshTokenRepository,
 		PasswordResetTokenRepository passwordResetTokenRepository, UserFcmTokenRepository fcmTokenRepository,
-		EmailCodeService emailCodeService, PasswordEncoder passwordEncoder, AuthRateLimiter rateLimiter) {
+		EmailCodeService emailCodeService, PasswordEncoder passwordEncoder, AuthRateLimiter rateLimiter,
+		GroupOwnership groupOwnership) {
 		this.userRepository = userRepository;
 		this.refreshTokenRepository = refreshTokenRepository;
 		this.passwordResetTokenRepository = passwordResetTokenRepository;
@@ -43,6 +46,7 @@ public class AccountDeletionService {
 		this.emailCodeService = emailCodeService;
 		this.passwordEncoder = passwordEncoder;
 		this.rateLimiter = rateLimiter;
+		this.groupOwnership = groupOwnership;
 	}
 
 	/**
@@ -89,6 +93,8 @@ public class AccountDeletionService {
 		passwordResetTokenRepository.deleteAllByUserId(userId);
 		fcmTokenRepository.deleteAllByUserId(userId);
 		emailCodeService.invalidateAll(user.getEmail());
+		// 내가 방장인 그룹은 활동 중인 멤버에게 바로 넘긴다(유예 30일 동안 그룹 관리가 멈추지 않게). 멤버 자격은 남는다
+		groupOwnership.onAccountWithdrawn(userId);
 	}
 
 	private void confirmPassword(User user, String password, String clientIp) {

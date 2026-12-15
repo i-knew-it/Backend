@@ -1,5 +1,6 @@
 package com.example.iknewit.user;
 
+import com.example.iknewit.group.GroupOwnership;
 import com.example.iknewit.storage.StorageCleanup;
 import java.time.Instant;
 import java.util.List;
@@ -28,16 +29,19 @@ public class AccountPurgeService {
 	static final List<String> USER_CHILD_TABLES = List.of(
 		"answers", "daily_question_assignments", "user_levels", "user_streaks",
 		"refresh_tokens", "password_reset_tokens", "user_fcm_tokens", "user_notification_settings",
-		"notification_logs", "free_chat_messages", "free_chat_daily_usage");
+		"notification_logs", "free_chat_messages", "free_chat_daily_usage", "group_members");
 
 	private final UserRepository userRepository;
 	private final JdbcTemplate jdbcTemplate;
 	private final StorageCleanup storageCleanup;
+	private final GroupOwnership groupOwnership;
 
-	public AccountPurgeService(UserRepository userRepository, JdbcTemplate jdbcTemplate, StorageCleanup storageCleanup) {
+	public AccountPurgeService(UserRepository userRepository, JdbcTemplate jdbcTemplate, StorageCleanup storageCleanup,
+		GroupOwnership groupOwnership) {
 		this.userRepository = userRepository;
 		this.jdbcTemplate = jdbcTemplate;
 		this.storageCleanup = storageCleanup;
+		this.groupOwnership = groupOwnership;
 	}
 
 	/** 유예가 끝난 계정(오래된 순, 최대 limit건). */
@@ -67,6 +71,8 @@ public class AccountPurgeService {
 		if (target.isEmpty()) {
 			return false;
 		}
+		// 내가 방장인 그룹은 남은 멤버에게 넘기거나(없으면 그룹 삭제) 한 뒤에 멤버 행을 지운다
+		groupOwnership.onAccountPurged(userId);
 		for (String table : ANSWER_CHILD_TABLES) {
 			jdbcTemplate.update("delete from " + table + " where answer_id in (select id from answers where user_id = ?)",
 				userId);
