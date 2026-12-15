@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -48,7 +49,8 @@ public class GroupActivityService {
 	private final UserStreakRepository streakRepository;
 	private final UserService userService;
 	private final ApplicationEventPublisher events;
-	private final Clock clock = Clock.systemUTC();
+	// 테스트가 날짜를 고정할 수 있게 바꿀 수 있다(useClock). 운영은 시스템 시각
+	private Clock clock = Clock.systemUTC();
 
 	public GroupActivityService(StudyGroupRepository groupRepository, GroupMemberRepository memberRepository,
 		GroupActivityQueryRepository activityRepository, UserRepository userRepository,
@@ -63,7 +65,9 @@ public class GroupActivityService {
 	}
 
 	/** 출석판: 멤버별 오늘 학습 여부·개인 스트릭·내가 오늘 찔렀는지와 그룹 스트릭. 멤버만 볼 수 있다. */
-	@Transactional(readOnly = true)
+	// 여러 조회(학습한 날, 개인 스트릭, 찌른 기록)가 한 스냅샷을 보도록 REPEATABLE READ로 읽는다. READ COMMITTED면 조회 사이에
+	// 학습 완료가 커밋될 때 learnedToday=false와 갱신된 스트릭이 한 응답에 섞인다(PR #90 리뷰, StatsService와 같은 이유)
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 	public GroupAttendanceResponse attendance(String userId, String groupId) {
 		requireActiveUser(userId);
 		StudyGroup group = findGroup(groupId);
@@ -154,6 +158,11 @@ public class GroupActivityService {
 			throw new ApiException(ErrorCode.ALREADY_POKED_TODAY);
 		}
 		events.publishEvent(new GroupPoked(group.getId(), group.getName(), sender.getNickname(), targetUserId));
+	}
+
+	/** 테스트 전용: 기준 시각을 바꾼다(자정 전후에 실행해도 fixture와 서비스의 "오늘"이 같게). */
+	void useClock(Clock clock) {
+		this.clock = clock;
 	}
 
 	private User requireActiveUser(String userId) {

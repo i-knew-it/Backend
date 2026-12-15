@@ -548,3 +548,27 @@
 
 **관련**: [개발 일지 12-15 3-1번](dev-log/2026-12-15.md), `GroupOwnership.forEachOwnedGroupLocked`, `GroupMemberRepository.findRole`, `GroupConcurrencyTest`
 
+
+## 2026-12-15 · 제한 기록의 수명을 그룹에 묶으면 제한이 풀린다: 콕 찌르기와 ON DELETE CASCADE
+
+**상황**: 스터디 그룹의 "콕 찌르기"는 같은 사람을 하루 한 번만 찌를 수 있다(그룹이 달라도). 기록 테이블 `group_pokes`에 UNIQUE(찌른 사람, 대상, 날짜)를 두고, 어느 그룹에서 찔렀는지 `group_id`도 남겼다. 그룹이 지워질 때 깔끔하게 정리하려고 `group_id`를 `ON DELETE CASCADE`로 걸었다(PR #90).
+
+**원인** (CodeRabbit 리뷰가 짚었고 코드로 확인)
+1. S와 T가 그룹 A와 B에 함께 있고, S가 A의 방장이다
+2. S가 A에서 T를 찌른다. 오늘 기록이 생긴다
+3. S가 A를 지운다. CASCADE가 **오늘의 찌르기 기록도 함께 지운다**
+4. S가 B에서 T를 다시 찌르면 UNIQUE에 걸릴 기록이 없어 성공한다
+
+제한은 "그룹과 상관없이 하루 한 번"인데, 제한을 지키는 기록의 수명은 그룹을 따라가고 있었다.
+
+**해결**
+- 새 마이그레이션(V21)에서 `group_id`를 nullable로 바꾸고 `ON DELETE SET NULL`로 걸었다. 그룹이 지워지면 "어느 그룹이었는지"만 비우고 제한 기록은 남긴다
+- 제한 조회와 회원 완전 삭제는 원래 `group_id`를 보지 않아서 다른 곳은 바꿀 필요가 없었다
+- V20을 직접 고치지 않은 이유: 이미 적용된 DB(로컬)에서 Flyway 체크섬 오류가 나기 때문이다
+- 테스트: 찌른 뒤 그 그룹을 지우고 다른 그룹에서 다시 찌르면 409인지 확인한다
+
+**배운 점**
+- 외래키의 삭제 동작(CASCADE/SET NULL)을 고를 때는 "이 행이 무엇을 지키는 데 쓰이는가"를 먼저 본다. 부모의 부속 데이터면 CASCADE, 부모와 무관한 규칙(횟수 제한, 감사 기록 등)의 근거면 SET NULL이나 참조하지 않는 쪽이 맞다
+- 비용 로그(`ai_usage_logs`)를 답변 삭제 뒤에도 남기려고 소프트 참조로 둔 것과 같은 원리다
+
+**관련**: [개발 일지 12-15 4-1번](dev-log/2026-12-15.md), `V21__keep_group_pokes_after_group_delete.sql`, `GroupActivityApiTest.찌른_그룹을_지워도_같은_날_같은_사람을_다시_찌를_수_없다`

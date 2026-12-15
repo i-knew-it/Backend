@@ -154,12 +154,19 @@ public class GroupController {
 	}
 
 	/** 출석판: 멤버별 오늘(한국 시간) 학습 여부·개인 스트릭·내가 오늘 찔렀는지, 그룹 스트릭. 멤버만. */
+	@Operation(summary = "출석판·그룹 스트릭 (멤버)",
+		description = "멤버별 오늘(한국 시간) 학습 완료 여부·개인 스트릭·내가 오늘 찔렀는지와, 그룹 스트릭(그날 멤버 절반 이상이 "
+			+ "학습한 날의 연속, 오늘을 못 채웠으면 어제까지)을 줍니다. 멤버가 아니면 403.")
 	@GetMapping("/{groupId}/attendance")
 	public GroupAttendanceResponse attendance(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
 		return activityService.attendance(userId, groupId);
 	}
 
 	/** 콕 찌르기: 오늘 아직 학습하지 않은 같은 그룹 멤버에게 알림(같은 사람은 하루 한 번). */
+	@Operation(summary = "콕 찌르기 (멤버)",
+		description = "오늘(한국 시간) 아직 학습하지 않은 같은 그룹 멤버에게 푸시 알림을 보냅니다. 같은 사람은 그룹이 달라도 "
+			+ "하루 한 번(409 ALREADY_POKED_TODAY), 이미 학습한 멤버는 409 POKE_TARGET_ALREADY_LEARNED, 자기 자신·멤버가 "
+			+ "아닌 사람은 400. 대상이 알림을 꺼 두었으면 보내지 않지만 응답은 같은 204입니다.")
 	@PostMapping("/{groupId}/members/{memberUserId}/poke")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public void poke(@AuthenticationPrincipal String userId, @PathVariable String groupId,
