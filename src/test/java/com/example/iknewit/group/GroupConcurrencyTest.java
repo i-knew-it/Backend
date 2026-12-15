@@ -1,6 +1,11 @@
 package com.example.iknewit.group;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+
+import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 import com.example.iknewit.common.TestNicknames;
 import com.example.iknewit.common.exception.ApiException;
@@ -19,10 +24,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -42,6 +49,31 @@ class GroupConcurrencyTest {
 	GroupOwnership groupOwnership;
 	@Autowired
 	TransactionTemplate transactionTemplate;
+	// 탈퇴 처리가 그룹 행을 잠그기 직전에 멈추게 하려고 감싼다(그 밖의 호출은 실제 메서드 그대로)
+	@MockitoSpyBean
+	StudyGroupRepository groupRepository;
+
+	/** 이 스레드가 그룹 행을 처음 잠그려 할 때 reached를 알리고 proceed까지 기다린다. */
+	private record PauseBeforeLock(Thread thread, CountDownLatch reached, CountDownLatch proceed) {
+	}
+
+	private volatile PauseBeforeLock pause;
+
+	@BeforeEach
+	void pauseHook() {
+		// 저장소는 JDK 프록시라 callRealMethod를 쓸 수 없다. 스파이의 기본 동작(실제 빈에 위임)을 그대로 부른다
+		Answer<?> real = Mockito.mockingDetails(groupRepository).getMockCreationSettings().getDefaultAnswer();
+		doAnswer(invocation -> {
+			PauseBeforeLock p = pause;
+			if (p != null && Thread.currentThread() == p.thread() && p.reached().getCount() > 0) {
+				p.reached().countDown();
+				if (!p.proceed().await(20, TimeUnit.SECONDS)) {
+					throw new IllegalStateException("끼어들 요청이 끝나지 않음");
+				}
+			}
+			return real.answer(invocation);
+		}).when(groupRepository).findByIdForUpdate(anyString());
+	}
 
 	private final List<String> userIds = new ArrayList<>();
 	private final List<String> groupIds = new ArrayList<>();
@@ -147,22 +179,60 @@ class GroupConcurrencyTest {
 
 	/**
 	 * 회원 탈퇴(AccountDeletionService.deleteAccount)와 같은 순서로 한 트랜잭션에서: 사용자 행 잠금 → deleted_at 기록 →
-	 * (그 사이 다른 요청이 커밋됨) → 그룹 처리. between은 탈퇴가 아직 커밋되지 않은 상태에서 다른 스레드로 실행해 끝까지 기다린다.
+	 * 그룹 처리. 탈퇴는 다른 스레드에서 돌리고, 그룹 처리가 내 그룹 목록을 읽은 뒤 <b>그룹 행을 잠그기 직전</b>에 멈춘다.
+	 * 그 사이 between(다른 요청)을 이 스레드에서 실행해 커밋시킨 뒤 탈퇴를 이어 간다(PR #89 2차 리뷰가 짚은 끼어들기 순서).
+	 * 잠금 전에 방장 여부를 골라 두는 구현이면 between의 변경을 놓친다.
 	 */
-	private void withdrawWhile(User user, Callable<Object> between) {
-		transactionTemplate.executeWithoutResult(status -> {
-			userRepository.findByIdForUpdate(user.getId()).orElseThrow();
-			jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
-			ExecutorService other = Executors.newSingleThreadExecutor();
-			try {
-				other.submit(between).get(20, TimeUnit.SECONDS);
-			} catch (Exception e) {
-				throw new IllegalStateException(e);
-			} finally {
-				other.shutdownNow();
-			}
-			groupOwnership.onAccountWithdrawn(user.getId());
-		});
+	private void withdrawInterleaved(User user, Callable<Object> between) throws Exception {
+		CountDownLatch reached = new CountDownLatch(1);
+		CountDownLatch proceed = new CountDownLatch(1);
+		ExecutorService withdrawal = Executors.newSingleThreadExecutor();
+		try {
+			Future<?> done = withdrawal.submit(() -> {
+				pause = new PauseBeforeLock(Thread.currentThread(), reached, proceed);
+				transactionTemplate.executeWithoutResult(status -> {
+					userRepository.findByIdForUpdate(user.getId()).orElseThrow();
+					jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
+					groupOwnership.onAccountWithdrawn(user.getId());
+				});
+			});
+			assertThat(reached.await(20, TimeUnit.SECONDS)).as("탈퇴가 그룹 잠금 직전에 도착").isTrue();
+			between.call();
+			proceed.countDown();
+			done.get(20, TimeUnit.SECONDS);
+		} finally {
+			proceed.countDown();
+			pause = null;
+			withdrawal.shutdownNow();
+		}
+	}
+
+	/**
+	 * 회원 탈퇴와 같은 순서로 그룹 처리까지 마친 뒤 <b>커밋하기 직전</b>에 other(다른 요청)를 다른 스레드에서 출발시키고,
+	 * other가 끝나거나 2초가 지나면 탈퇴를 커밋한다. 탈퇴 처리가 그룹 행을 잠갔다면 other는 그 잠금에 막혀 탈퇴가 커밋된 뒤에
+	 * 실행되고(탈퇴한 사용자가 보임), 잠그지 않았다면 other가 먼저 커밋된다(목록을 읽은 뒤 다른 요청이 커밋되는 경우).
+	 */
+	private void withdrawThenRaceBeforeCommit(User user, Callable<Object> other) throws Exception {
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		try {
+			Future<Object> racing = transactionTemplate.execute(status -> {
+				userRepository.findByIdForUpdate(user.getId()).orElseThrow();
+				jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
+				groupOwnership.onAccountWithdrawn(user.getId());
+				Future<Object> f = pool.submit(other);
+				try {
+					f.get(2, TimeUnit.SECONDS);
+				} catch (java.util.concurrent.TimeoutException blockedByLock) {
+					// 그룹 잠금에 막힘: 커밋하면 풀린다
+				} catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+				return f;
+			});
+			racing.get(20, TimeUnit.SECONDS);
+		} finally {
+			pool.shutdownNow();
+		}
 	}
 
 	@Test
@@ -174,8 +244,10 @@ class GroupConcurrencyTest {
 		groupService.joinPublic(leaving.getId(), groupId);
 		groupService.joinPublic(active.getId(), groupId);
 
-		// leaving의 탈퇴가 커밋되기 전이라 방장의 나가기는 leaving을 활동 중으로 보고 방장으로 올린다(PR #89 리뷰의 경로)
-		withdrawWhile(leaving, () -> {
+		// leaving은 방장이 아니지만, 탈퇴 처리는 leaving이 속한 그룹을 모두 잠가야 한다. 잠그지 않으면(잠그기 전에 방장 여부로
+		// 거르면) 탈퇴가 커밋되기 전에 방장의 나가기가 먼저 커밋되고, 그때 leaving은 활동 중으로 보이며 가장 먼저 가입했으므로
+		// 방장이 된다 → 탈퇴한 사용자가 방장으로 남는다(PR #89 리뷰의 경로). 잠갔다면 나가기는 탈퇴 커밋 뒤에 active를 고른다
+		withdrawThenRaceBeforeCommit(leaving, () -> {
 			groupService.leave(owner.getId(), groupId);
 			return null;
 		});
@@ -193,9 +265,10 @@ class GroupConcurrencyTest {
 		groupService.joinPublic(older.getId(), groupId);
 		groupService.joinPublic(chosen.getId(), groupId);
 
-		withdrawWhile(owner, () -> groupService.changeOwner(owner.getId(), groupId,
+		withdrawInterleaved(owner, () -> groupService.changeOwner(owner.getId(), groupId,
 			new com.example.iknewit.group.dto.GroupOwnerRequest(chosen.getId())));
 
+		// 탈퇴 처리가 목록을 읽을 때 owner는 OWNER였지만 잠그기 전에 chosen에게 넘겼다.
 		// 가장 오래된 멤버(older)가 아니라 직접 고른 chosen이 방장으로 남는다
 		assertThat(role(groupId, chosen)).isEqualTo("OWNER");
 		assertThat(role(groupId, older)).isEqualTo("MEMBER");
