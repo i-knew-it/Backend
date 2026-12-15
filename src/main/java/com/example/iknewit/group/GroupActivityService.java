@@ -95,6 +95,20 @@ public class GroupActivityService {
 		return new GroupAttendanceResponse(group.getId(), today, groupStreak(members, learned, today), board);
 	}
 
+	/** 오늘(한국 시간). 이 서비스의 기준 시각을 따른다. */
+	LocalDate today() {
+		return LocalDate.now(clock.withZone(GROUP_ZONE));
+	}
+
+	/** 지금 그룹 스트릭. 호출한 쪽의 트랜잭션 안에서 읽는다(학습 완료 트랜잭션이 부르면 방금 완료한 답변도 보인다). */
+	GroupStreakResponse groupStreakNow(String groupId) {
+		LocalDate today = today();
+		List<GroupMemberView> members = memberRepository.findActiveMemberViews(groupId, GroupRole.OWNER);
+		Map<String, Set<LocalDate>> learned = activityRepository.learnedDates(
+			members.stream().map(GroupMemberView::userId).toList(), today.minusDays(STREAK_LOOKBACK_DAYS + 1));
+		return groupStreak(members, learned, today);
+	}
+
 	/** 그룹 스트릭 계산. 그날 가입해 있던(가입일 ≤ 그날) 멤버만 분모·분자에 넣는다. */
 	static GroupStreakResponse groupStreak(List<GroupMemberView> members, Map<String, Set<LocalDate>> learned,
 		LocalDate today) {

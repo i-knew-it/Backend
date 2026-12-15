@@ -6,6 +6,7 @@ import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.note.LearningNote;
 import com.example.iknewit.note.LearningNoteRepository;
+import com.example.iknewit.group.GroupFeedService;
 import com.example.iknewit.note.NoteRequested;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
@@ -31,10 +32,12 @@ public class AnswerCompletionService {
 	private final LearningNoteRepository noteRepository;
 	private final ApplicationEventPublisher eventPublisher;
 	private final StudyCardService cardService;
+	private final GroupFeedService groupFeedService;
 
 	public AnswerCompletionService(UserRepository userRepository, AnswerRepository answerRepository,
 		UserStreakRepository userStreakRepository, LearningNoteRepository noteRepository,
-		ApplicationEventPublisher eventPublisher, StudyCardService cardService) {
+		ApplicationEventPublisher eventPublisher, StudyCardService cardService, GroupFeedService groupFeedService) {
+		this.groupFeedService = groupFeedService;
 		this.userRepository = userRepository;
 		this.answerRepository = answerRepository;
 		this.userStreakRepository = userStreakRepository;
@@ -106,9 +109,14 @@ public class AnswerCompletionService {
 	private boolean markCompleted(String userId, Answer answer) {
 		int changed = answerRepository.transitionLearningStatus(answer.getId(), answer.getStatus(), AnswerStatus.COMPLETED);
 		if (changed == 1) {
-			findOrCreateStreak(userId).recordLearning(answer.getAnsweredDate());
+			UserStreak streak = findOrCreateStreak(userId);
+			int before = streak.getCurrentStreak();
+			streak.recordLearning(answer.getAnsweredDate());
 			requestNote(userId, answer.getId());
 			cardService.recordLearning(userId, answer, Instant.now());
+			// 스터디 그룹 활동 피드(학습 완료·스트릭 달성). 스트릭이 바뀌지 않은 완료(지난 날 답변을 뒤늦게 완료 등)는 달성 소식이 없다
+			Integer reached = streak.getCurrentStreak() != before ? streak.getCurrentStreak() : null;
+			groupFeedService.onLearned(userId, answer.getQuestionId(), reached);
 		}
 		return changed == 1;
 	}
