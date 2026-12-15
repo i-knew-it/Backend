@@ -21,7 +21,8 @@ public class GroupQueryRepository {
 	public List<StudyGroup> findPublic(String nameKeyword, String afterId, int limit) {
 		StringBuilder jpql = new StringBuilder("select g from StudyGroup g where g.visibility = :visibility");
 		if (nameKeyword != null) {
-			jpql.append(" and lower(g.name) like :keyword escape '\\'");
+			// 검색어도 DB의 lower로 바꾼다. Java의 toLowerCase()는 JVM 기본 locale을 따라서(예: tr이면 I → ı) 이름과 어긋날 수 있다
+			jpql.append(" and lower(g.name) like lower(:keyword) escape '\\'");
 		}
 		if (afterId != null) {
 			jpql.append(" and g.id < :afterId");
@@ -31,7 +32,7 @@ public class GroupQueryRepository {
 			.setParameter("visibility", GroupVisibility.PUBLIC)
 			.setMaxResults(limit);
 		if (nameKeyword != null) {
-			query.setParameter("keyword", "%" + escapeLike(nameKeyword.toLowerCase()) + "%");
+			query.setParameter("keyword", "%" + escapeLike(nameKeyword) + "%");
 		}
 		if (afterId != null) {
 			query.setParameter("afterId", afterId);

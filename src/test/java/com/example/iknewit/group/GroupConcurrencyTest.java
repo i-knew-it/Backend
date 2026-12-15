@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 동시에 들어온 가입이 정원·참여 그룹 수 제한을 넘지 못하는지 본다. 두 요청이 각자 커밋해야 해서 테스트 트랜잭션 없이 돌리고
@@ -37,6 +38,10 @@ class GroupConcurrencyTest {
 	UserRepository userRepository;
 	@Autowired
 	JdbcTemplate jdbcTemplate;
+	@Autowired
+	GroupOwnership groupOwnership;
+	@Autowired
+	TransactionTemplate transactionTemplate;
 
 	private final List<String> userIds = new ArrayList<>();
 	private final List<String> groupIds = new ArrayList<>();
@@ -132,5 +137,67 @@ class GroupConcurrencyTest {
 		assertThat(results).containsExactlyInAnyOrder(null, ErrorCode.GROUP_JOIN_LIMIT_EXCEEDED);
 		assertThat(jdbcTemplate.queryForObject("select count(*) from group_members where user_id = ?", Integer.class,
 			joiner.getId())).isEqualTo(5);
+	}
+
+	private String role(String groupId, User user) {
+		List<String> roles = jdbcTemplate.queryForList("select role from group_members where group_id = ? and user_id = ?",
+			String.class, groupId, user.getId());
+		return roles.isEmpty() ? null : roles.get(0);
+	}
+
+	/**
+	 * 회원 탈퇴(AccountDeletionService.deleteAccount)와 같은 순서로 한 트랜잭션에서: 사용자 행 잠금 → deleted_at 기록 →
+	 * (그 사이 다른 요청이 커밋됨) → 그룹 처리. between은 탈퇴가 아직 커밋되지 않은 상태에서 다른 스레드로 실행해 끝까지 기다린다.
+	 */
+	private void withdrawWhile(User user, Callable<Object> between) {
+		transactionTemplate.executeWithoutResult(status -> {
+			userRepository.findByIdForUpdate(user.getId()).orElseThrow();
+			jdbcTemplate.update("update users set deleted_at = now() where id = ?", user.getId());
+			ExecutorService other = Executors.newSingleThreadExecutor();
+			try {
+				other.submit(between).get(20, TimeUnit.SECONDS);
+			} catch (Exception e) {
+				throw new IllegalStateException(e);
+			} finally {
+				other.shutdownNow();
+			}
+			groupOwnership.onAccountWithdrawn(user.getId());
+		});
+	}
+
+	@Test
+	void 탈퇴를_커밋하기_전에_방장이_나가며_나를_방장으로_올려도_탈퇴한_사용자가_방장으로_남지_않는다() throws Exception {
+		User owner = saveUser();
+		User leaving = saveUser();
+		User active = saveUser();
+		String groupId = createGroup(owner, 10);
+		groupService.joinPublic(leaving.getId(), groupId);
+		groupService.joinPublic(active.getId(), groupId);
+
+		// leaving의 탈퇴가 커밋되기 전이라 방장의 나가기는 leaving을 활동 중으로 보고 방장으로 올린다(PR #89 리뷰의 경로)
+		withdrawWhile(leaving, () -> {
+			groupService.leave(owner.getId(), groupId);
+			return null;
+		});
+
+		assertThat(role(groupId, leaving)).isEqualTo("MEMBER");
+		assertThat(role(groupId, active)).isEqualTo("OWNER");
+	}
+
+	@Test
+	void 탈퇴를_커밋하기_전에_방장을_넘겼으면_넘긴_지정을_다시_바꾸지_않는다() throws Exception {
+		User owner = saveUser();
+		User older = saveUser();
+		User chosen = saveUser();
+		String groupId = createGroup(owner, 10);
+		groupService.joinPublic(older.getId(), groupId);
+		groupService.joinPublic(chosen.getId(), groupId);
+
+		withdrawWhile(owner, () -> groupService.changeOwner(owner.getId(), groupId,
+			new com.example.iknewit.group.dto.GroupOwnerRequest(chosen.getId())));
+
+		// 가장 오래된 멤버(older)가 아니라 직접 고른 chosen이 방장으로 남는다
+		assertThat(role(groupId, chosen)).isEqualTo("OWNER");
+		assertThat(role(groupId, older)).isEqualTo("MEMBER");
 	}
 }

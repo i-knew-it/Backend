@@ -18,8 +18,13 @@ public interface GroupMemberRepository extends JpaRepository<GroupMember, String
 
 	long countByUserIdAndRole(String userId, GroupRole role);
 
-	@Query("select m.groupId from GroupMember m where m.userId = :userId and m.role = :role")
-	List<String> findGroupIdsByUserIdAndRole(@Param("userId") String userId, @Param("role") GroupRole role);
+	// 역할만 값으로 읽는다(영속성 컨텍스트에 남은 옛 엔티티가 아니라 DB의 최신 값을 보게)
+	@Query("select m.role from GroupMember m where m.groupId = :groupId and m.userId = :userId")
+	Optional<GroupRole> findRole(@Param("groupId") String groupId, @Param("userId") String userId);
+
+	// 그룹 id 순으로 준다: 여러 그룹을 차례로 잠글 때 순서를 같게 해서 두 탈퇴 처리가 서로 기다리는 교착을 막는다
+	@Query("select m.groupId from GroupMember m where m.userId = :userId order by m.groupId")
+	List<String> findGroupIdsByUserId(@Param("userId") String userId);
 
 	// 탈퇴 유예 중인 사용자는 멤버 수·목록에서 뺀다(복구하면 다시 보인다)
 	@Query("select count(m) from GroupMember m, User u where u.id = m.userId and u.deletedAt is null and m.groupId = :groupId")
