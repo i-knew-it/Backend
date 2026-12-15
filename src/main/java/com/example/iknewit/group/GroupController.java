@@ -1,5 +1,6 @@
 package com.example.iknewit.group;
 
+import com.example.iknewit.group.dto.GroupAttendanceResponse;
 import com.example.iknewit.group.dto.GroupCreateRequest;
 import com.example.iknewit.group.dto.GroupDetailResponse;
 import com.example.iknewit.group.dto.GroupJoinRequest;
@@ -30,9 +31,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/groups")
 public class GroupController {
 
+	private final GroupActivityService activityService;
+
 	private final GroupService groupService;
 
-	public GroupController(GroupService groupService) {
+	public GroupController(GroupService groupService, GroupActivityService activityService) {
+		this.activityService = activityService;
 		this.groupService = groupService;
 	}
 
@@ -147,5 +151,19 @@ public class GroupController {
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public void delete(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
 		groupService.delete(userId, groupId);
+	}
+
+	/** 출석판: 멤버별 오늘(한국 시간) 학습 여부·개인 스트릭·내가 오늘 찔렀는지, 그룹 스트릭. 멤버만. */
+	@GetMapping("/{groupId}/attendance")
+	public GroupAttendanceResponse attendance(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
+		return activityService.attendance(userId, groupId);
+	}
+
+	/** 콕 찌르기: 오늘 아직 학습하지 않은 같은 그룹 멤버에게 알림(같은 사람은 하루 한 번). */
+	@PostMapping("/{groupId}/members/{memberUserId}/poke")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void poke(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@PathVariable String memberUserId) {
+		activityService.poke(userId, groupId, memberUserId);
 	}
 }
