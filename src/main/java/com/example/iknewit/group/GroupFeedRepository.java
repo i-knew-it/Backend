@@ -4,6 +4,7 @@ import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -70,40 +71,37 @@ public class GroupFeedRepository {
 			rs.getTimestamp("created_at").toInstant()));
 	}
 
-	/** 이 그룹의 소식인지(리액션 대상 확인). */
-	public boolean existsInGroup(String feedId, String groupId) {
-		return Boolean.TRUE.equals(jdbc.queryForObject(
-			"select exists (select 1 from group_feed_items where id = :id and group_id = :groupId)",
-			new MapSqlParameterSource().addValue("id", feedId).addValue("groupId", groupId), Boolean.class));
+	/** 소식별 리액션 상태: 종류별 수(탈퇴 유예 중인 사용자 제외)와 내가 누른 종류. 한 SQL이라 둘이 같은 시점이다. */
+	public record ReactionState(Map<String, Integer> counts, List<String> mine) {
 	}
 
-	/** 소식별 리액션 수: feedId → (emoji → 수). 탈퇴 유예 중인 사용자의 리액션은 세지 않는다. */
-	public Map<String, Map<String, Integer>> countReactions(Collection<String> feedIds) {
-		Map<String, Map<String, Integer>> result = new HashMap<>();
+	/**
+	 * 이 그룹의 소식이면 그 행에 FOR KEY SHARE를 걸고 true. 리액션 INSERT(외래키 검사)와 같은 강도의 잠금이라 다른 리액션과는
+	 * 서로 막지 않고 소식 삭제(30일 정리)와만 직렬화된다.
+	 */
+	public boolean lockInGroup(String feedId, String groupId) {
+		return !jdbc.queryForList("select 1 from group_feed_items where id = :id and group_id = :groupId for key share",
+			new MapSqlParameterSource().addValue("id", feedId).addValue("groupId", groupId), Integer.class).isEmpty();
+	}
+
+	/** feedId → 리액션 상태. 리액션이 하나도 없는 소식은 맵에 없다. */
+	public Map<String, ReactionState> reactionStates(Collection<String> feedIds, String userId) {
+		Map<String, ReactionState> result = new HashMap<>();
 		if (feedIds.isEmpty()) {
 			return result;
 		}
-		jdbc.query("select r.feed_item_id, r.emoji, count(*) as c from group_feed_reactions r join users u on u.id = r.user_id "
-				+ "where r.feed_item_id in (:ids) and u.deleted_at is null group by r.feed_item_id, r.emoji",
-			new MapSqlParameterSource("ids", feedIds),
+		jdbc.query("select r.feed_item_id, r.emoji, count(*) filter (where u.deleted_at is null) as c, "
+				+ "bool_or(r.user_id = :userId) as mine "
+				+ "from group_feed_reactions r join users u on u.id = r.user_id "
+				+ "where r.feed_item_id in (:ids) group by r.feed_item_id, r.emoji order by r.feed_item_id, r.emoji",
+			new MapSqlParameterSource().addValue("ids", feedIds).addValue("userId", userId),
 			rs -> {
-				result.computeIfAbsent(rs.getString("feed_item_id"), k -> new HashMap<>())
-					.put(rs.getString("emoji"), rs.getInt("c"));
-			});
-		return result;
-	}
-
-	/** 내가 누른 리액션: feedId → emoji 목록. */
-	public Map<String, List<String>> myReactions(Collection<String> feedIds, String userId) {
-		Map<String, List<String>> result = new HashMap<>();
-		if (feedIds.isEmpty()) {
-			return result;
-		}
-		jdbc.query("select feed_item_id, emoji from group_feed_reactions where feed_item_id in (:ids) and user_id = :userId "
-				+ "order by emoji", new MapSqlParameterSource().addValue("ids", feedIds).addValue("userId", userId),
-			rs -> {
-				result.computeIfAbsent(rs.getString("feed_item_id"), k -> new java.util.ArrayList<>())
-					.add(rs.getString("emoji"));
+				ReactionState state = result.computeIfAbsent(rs.getString("feed_item_id"),
+					k -> new ReactionState(new HashMap<>(), new ArrayList<>()));
+				state.counts().put(rs.getString("emoji"), rs.getInt("c"));
+				if (rs.getBoolean("mine")) {
+					state.mine().add(rs.getString("emoji"));
+				}
 			});
 		return result;
 	}

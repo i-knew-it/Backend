@@ -3,6 +3,7 @@ package com.example.iknewit.group;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.group.GroupFeedRepository.FeedRow;
+import com.example.iknewit.group.GroupFeedRepository.ReactionState;
 import com.example.iknewit.group.dto.GroupAttendanceResponse.GroupStreakResponse;
 import com.example.iknewit.group.dto.GroupFeedResponse;
 import com.example.iknewit.group.dto.GroupFeedResponse.ActorResponse;
@@ -19,6 +20,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -75,12 +77,19 @@ public class GroupFeedService {
 		LocalDate today = activityService.today();
 		boolean personalMilestone = reachedStreak != null && MILESTONES.contains(reachedStreak);
 		for (String groupId : groupIds) {
+			// 그룹 행을 잠가 같은 그룹 멤버들의 완료를 직렬화한다. 잠그지 않으면 두 멤버가 동시에 완료할 때 서로의 미커밋 학습을
+			// 못 봐서 둘 다 "아직 절반 미달"로 계산해 그룹 스트릭 달성 소식이 빠진다(PR #91 리뷰). groupIds가 id 순이라 교착이 없고,
+			// 잠금 순서는 다른 그룹 작업과 같은 사용자 행 → 그룹 행이다. 잠금을 얻은 뒤의 조회는 먼저 커밋된 완료를 본다(READ COMMITTED)
+			if (groupRepository.findByIdForUpdate(groupId).isEmpty()) {
+				continue; // 그사이 지워진 그룹
+			}
 			feedRepository.insert(newId(), groupId, userId, GroupFeedType.LEARNED, conceptTag, null, today);
 			if (personalMilestone) {
 				feedRepository.insert(newId(), groupId, userId, GroupFeedType.STREAK_MILESTONE, null, reachedStreak, today);
 			}
 			// 오늘을 채운 순간에만 확인하면 되지만, 채운 뒤의 완료도 같은 날이면 그룹·날짜 유니크가 한 번만 남긴다
-			GroupStreakResponse streak = activityService.groupStreakNow(groupId);
+			// 저장할 feed_date와 같은 날짜로 계산한다(두 번 읽으면 사이에 자정을 넘을 때 날짜가 어긋난다, PR #91 리뷰)
+			GroupStreakResponse streak = activityService.groupStreakNow(groupId, today);
 			if (streak.todayAchieved() && MILESTONES.contains(streak.current())) {
 				feedRepository.insertGroupStreak(newId(), groupId, streak.current(), today);
 			}
@@ -90,7 +99,8 @@ public class GroupFeedService {
 	// ---------- 조회·리액션 ----------
 
 	/** 그룹 피드 최신순. 멤버만. cursor는 마지막으로 받은 feedId, limit 1~50(기본 20). */
-	@Transactional(readOnly = true)
+	// 피드 줄과 리액션을 한 스냅샷에서 읽는다(사이에 리액션·학습 완료가 커밋돼도 한 응답 안에서는 어긋나지 않게)
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 	public GroupFeedResponse feed(String userId, String groupId, String cursor, String limit) {
 		String gid = requireMemberOfGroup(userId, groupId);
 		int size = limit(limit);
@@ -101,13 +111,15 @@ public class GroupFeedService {
 		boolean hasNext = rows.size() > size;
 		List<FeedRow> page = hasNext ? rows.subList(0, size) : rows;
 		List<String> ids = page.stream().map(FeedRow::id).toList();
-		Map<String, Map<String, Integer>> counts = feedRepository.countReactions(ids);
-		Map<String, List<String>> mine = feedRepository.myReactions(ids, userId);
-		List<FeedItemResponse> items = page.stream().map(row -> new FeedItemResponse(row.id(), row.type(),
-			row.userId() == null ? null
-				: new ActorResponse(row.userId(), row.nickname(), userService.profileImageUrlOf(row.profileImageKey())),
-			row.conceptTag(), row.streak(), row.createdAt(), withZeros(counts.get(row.id())),
-			mine.getOrDefault(row.id(), List.of()))).toList();
+		Map<String, ReactionState> reactions = feedRepository.reactionStates(ids, userId);
+		List<FeedItemResponse> items = page.stream().map(row -> {
+			ReactionState state = reactions.get(row.id());
+			return new FeedItemResponse(row.id(), row.type(),
+				row.userId() == null ? null
+					: new ActorResponse(row.userId(), row.nickname(), userService.profileImageUrlOf(row.profileImageKey())),
+				row.conceptTag(), row.streak(), row.createdAt(), withZeros(state == null ? null : state.counts()),
+				state == null ? List.of() : state.mine());
+		}).toList();
 		return new GroupFeedResponse(items, hasNext ? page.get(page.size() - 1).id() : null);
 	}
 
@@ -116,7 +128,9 @@ public class GroupFeedService {
 	public ReactionResponse react(String userId, String groupId, String feedId, String emoji, boolean on) {
 		String gid = requireMemberOfGroup(userId, groupId);
 		GroupFeedReaction reaction = reaction(emoji);
-		if (feedId == null || !ULID.matcher(feedId).matches() || !feedRepository.existsInGroup(feedId, gid)) {
+		// 소식 행에 FOR KEY SHARE를 걸어, 확인과 리액션 INSERT 사이에 30일 정리가 소식을 지워 외래키 오류(500)가 나지 않게 한다.
+		// 정리가 먼저 지우고 있으면 그 커밋을 기다린 뒤 없는 소식으로 403이 된다(PR #91 리뷰)
+		if (feedId == null || !ULID.matcher(feedId).matches() || !feedRepository.lockInGroup(feedId, gid)) {
 			throw new ApiException(ErrorCode.FORBIDDEN);
 		}
 		if (on) {
@@ -124,8 +138,11 @@ public class GroupFeedService {
 		} else {
 			feedRepository.removeReaction(feedId, userId, reaction);
 		}
-		return new ReactionResponse(feedId, withZeros(feedRepository.countReactions(List.of(feedId)).get(feedId)),
-			feedRepository.myReactions(List.of(feedId), userId).getOrDefault(feedId, List.of()));
+		// 수와 내 리액션을 한 SQL에서 읽는다(두 문장이면 사이에 다른 탭의 요청이 커밋될 때 FIRE=0인데 myReactions에 FIRE가 있는
+		// 응답이 나올 수 있다, PR #91 리뷰)
+		ReactionState state = feedRepository.reactionStates(List.of(feedId), userId).get(feedId);
+		return new ReactionResponse(feedId, withZeros(state == null ? null : state.counts()),
+			state == null ? List.of() : state.mine());
 	}
 
 	private String requireMemberOfGroup(String userId, String groupId) {

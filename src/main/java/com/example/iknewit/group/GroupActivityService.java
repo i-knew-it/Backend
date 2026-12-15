@@ -101,8 +101,7 @@ public class GroupActivityService {
 	}
 
 	/** 지금 그룹 스트릭. 호출한 쪽의 트랜잭션 안에서 읽는다(학습 완료 트랜잭션이 부르면 방금 완료한 답변도 보인다). */
-	GroupStreakResponse groupStreakNow(String groupId) {
-		LocalDate today = today();
+	GroupStreakResponse groupStreakNow(String groupId, LocalDate today) {
 		List<GroupMemberView> members = memberRepository.findActiveMemberViews(groupId, GroupRole.OWNER);
 		Map<String, Set<LocalDate>> learned = activityRepository.learnedDates(
 			members.stream().map(GroupMemberView::userId).toList(), today.minusDays(STREAK_LOOKBACK_DAYS + 1));
