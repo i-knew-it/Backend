@@ -50,6 +50,8 @@ public enum ErrorCode {
 	GROUP_FULL(HttpStatus.CONFLICT, "그룹 정원이 가득 찼습니다."),
 	GROUP_JOIN_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "그룹은 최대 5개까지 참여할 수 있습니다."),
 	GROUP_CREATE_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "그룹은 최대 3개까지 만들 수 있습니다."),
+	ALREADY_POKED_TODAY(HttpStatus.CONFLICT, "오늘은 이미 이 멤버를 콕 찔렀어요. 내일 다시 찔러 주세요."),
+	POKE_TARGET_ALREADY_LEARNED(HttpStatus.CONFLICT, "이 멤버는 오늘 이미 학습을 마쳤어요."),
 	// 메일 확인 코드: 없음·만료·5회 초과·불일치를 구분하지 않는다
 	// 가입에 이메일 인증 토큰이 없거나 만료·위조됐거나 가입 이메일과 다름(구분하지 않음, 다시 인증해야 함)
 	EMAIL_VERIFICATION_REQUIRED(HttpStatus.BAD_REQUEST, "이메일 인증이 필요합니다. 인증번호를 받아 이메일을 인증해주세요."),
