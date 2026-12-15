@@ -90,8 +90,9 @@ public class GroupFeedRepository {
 		if (feedIds.isEmpty()) {
 			return result;
 		}
+		// 개수와 mine에 같은 탈퇴 유예 제외 조건을 건다. 요청 도중 내 탈퇴가 커밋되면 한쪽만 빠져 CLAP=0인데 myReactions=[CLAP]이 될 수 있다(PR #91 2차 리뷰)
 		jdbc.query("select r.feed_item_id, r.emoji, count(*) filter (where u.deleted_at is null) as c, "
-				+ "bool_or(r.user_id = :userId) as mine "
+				+ "coalesce(bool_or(r.user_id = :userId and u.deleted_at is null), false) as mine "
 				+ "from group_feed_reactions r join users u on u.id = r.user_id "
 				+ "where r.feed_item_id in (:ids) group by r.feed_item_id, r.emoji order by r.feed_item_id, r.emoji",
 			new MapSqlParameterSource().addValue("ids", feedIds).addValue("userId", userId),
