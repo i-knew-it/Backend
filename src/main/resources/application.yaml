@@ -184,3 +184,6 @@ group:
   feed:
     # 30일 지난 그룹 활동 피드를 지우는 시각 (Asia/Seoul). 테스트에서는 "-"로 끈다(build.gradle)
     cleanup-cron: "0 30 4 * * *"
+  ranking:
+    # 지난주 그룹 순위를 확정하는 시각 (Asia/Seoul, 매일 돌고 이미 확정했으면 건너뜀). 테스트에서는 "-"로 끈다(build.gradle)
+    finalize-cron: "0 0 1 * * *"
