@@ -1,0 +1,151 @@
+package com.example.iknewit.group;
+
+import com.example.iknewit.group.dto.GroupCreateRequest;
+import com.example.iknewit.group.dto.GroupDetailResponse;
+import com.example.iknewit.group.dto.GroupJoinRequest;
+import com.example.iknewit.group.dto.GroupListResponse;
+import com.example.iknewit.group.dto.GroupOwnerRequest;
+import com.example.iknewit.group.dto.GroupUpdateRequest;
+import com.example.iknewit.group.dto.InviteCodeResponse;
+import com.example.iknewit.group.dto.MyGroupsResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@Tag(name = "스터디 그룹", description = "그룹 만들기·참여·관리 (분야 선택 없음, 공개 그룹은 바로 참여, 비공개 그룹은 초대 코드)")
+@RestController
+@RequestMapping("/groups")
+public class GroupController {
+
+	private final GroupService groupService;
+
+	public GroupController(GroupService groupService) {
+		this.groupService = groupService;
+	}
+
+	@Operation(summary = "그룹 만들기",
+		description = "name 2~30자, description 200자 이하(선택), visibility PUBLIC·PRIVATE, maxMembers 2~50(생략하면 30). "
+			+ "만든 사람이 방장이 됩니다. 만든 그룹은 3개, 참여 그룹은 5개까지입니다.")
+	@ApiResponse(responseCode = "201", description = "생성 성공 (그룹 상세)")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR")
+	@ApiResponse(responseCode = "409", description = "GROUP_CREATE_LIMIT_EXCEEDED(만든 그룹 3개) / GROUP_JOIN_LIMIT_EXCEEDED(참여 그룹 5개)")
+	@PostMapping
+	@ResponseStatus(HttpStatus.CREATED)
+	public GroupDetailResponse create(@AuthenticationPrincipal String userId,
+		@RequestBody(required = false) GroupCreateRequest request) {
+		return groupService.create(userId, request);
+	}
+
+	@Operation(summary = "내 그룹 목록", description = "내가 참여한 그룹을 최근에 들어간 순으로 줍니다.")
+	@GetMapping("/me")
+	public MyGroupsResponse myGroups(@AuthenticationPrincipal String userId) {
+		return groupService.myGroups(userId);
+	}
+
+	@Operation(summary = "공개 그룹 목록",
+		description = "공개 그룹을 최신순으로 줍니다. query는 이름 검색(대소문자 구분 없음), 다음 페이지는 nextCursor를 cursor로 보냅니다.")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(검색어 30자 초과, limit 1~50 밖, 잘못된 cursor)")
+	@GetMapping
+	public GroupListResponse publicGroups(@AuthenticationPrincipal String userId,
+		@Parameter(description = "그룹 이름 검색어") @RequestParam(required = false) String query,
+		@Parameter(description = "이전 응답의 nextCursor") @RequestParam(required = false) String cursor,
+		@Parameter(description = "페이지 크기 (1~50, 기본 20)") @RequestParam(required = false) String limit) {
+		return groupService.publicGroups(userId, query, cursor, limit);
+	}
+
+	@Operation(summary = "그룹 상세",
+		description = "멤버는 멤버 목록·초대 코드까지 봅니다. 멤버가 아니면 공개 그룹의 요약만(joined=false, members·inviteCode는 null).")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(없는 그룹, 멤버가 아닌 비공개 그룹)")
+	@GetMapping("/{groupId}")
+	public GroupDetailResponse get(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
+		return groupService.get(userId, groupId);
+	}
+
+	@Operation(summary = "초대 코드로 참여", description = "inviteCode 8자리 (대소문자·앞뒤 공백 무시). 공개 그룹의 코드도 됩니다.")
+	@ApiResponse(responseCode = "400", description = "INVALID_INVITE_CODE(형식이 틀리거나 없는 코드)")
+	@ApiResponse(responseCode = "409", description = "ALREADY_GROUP_MEMBER / GROUP_FULL / GROUP_JOIN_LIMIT_EXCEEDED")
+	@PostMapping("/join")
+	public GroupDetailResponse joinByCode(@AuthenticationPrincipal String userId,
+		@RequestBody(required = false) GroupJoinRequest request) {
+		return groupService.joinByCode(userId, request);
+	}
+
+	@Operation(summary = "공개 그룹 참여")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(없는 그룹, 비공개 그룹)")
+	@ApiResponse(responseCode = "409", description = "ALREADY_GROUP_MEMBER / GROUP_FULL / GROUP_JOIN_LIMIT_EXCEEDED")
+	@PostMapping("/{groupId}/join")
+	public GroupDetailResponse joinPublic(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
+		return groupService.joinPublic(userId, groupId);
+	}
+
+	@Operation(summary = "그룹 나가기",
+		description = "방장이 나가면 활동 중인 멤버 중 가장 먼저 들어온 사람이 방장이 되고, 그런 멤버가 없으면 그룹이 지워집니다.")
+	@ApiResponse(responseCode = "204", description = "나가기 성공")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(없는 그룹, 멤버가 아님)")
+	@DeleteMapping("/{groupId}/members/me")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void leave(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
+		groupService.leave(userId, groupId);
+	}
+
+	@Operation(summary = "멤버 내보내기 (방장)")
+	@ApiResponse(responseCode = "204", description = "내보내기 성공")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(자기 자신, 멤버가 아님)")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(방장이 아님)")
+	@DeleteMapping("/{groupId}/members/{memberUserId}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void kick(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@PathVariable String memberUserId) {
+		groupService.kick(userId, groupId, memberUserId);
+	}
+
+	@Operation(summary = "방장 넘기기 (방장)", description = "userId: 방장을 넘길 멤버")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(자기 자신, 멤버가 아님)")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(방장이 아님)")
+	@PatchMapping("/{groupId}/owner")
+	public GroupDetailResponse changeOwner(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@RequestBody(required = false) GroupOwnerRequest request) {
+		return groupService.changeOwner(userId, groupId, request);
+	}
+
+	@Operation(summary = "그룹 수정 (방장)",
+		description = "보낸 항목만 바꿉니다: name, description, visibility, maxMembers, notice(공지 한 줄, 100자), rankingEnabled. "
+			+ "description·notice는 빈 문자열을 보내면 지웁니다. 정원은 지금 멤버 수보다 작게 할 수 없습니다.")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(방장이 아님)")
+	@PatchMapping("/{groupId}")
+	public GroupDetailResponse update(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@RequestBody(required = false) GroupUpdateRequest request) {
+		return groupService.update(userId, groupId, request);
+	}
+
+	@Operation(summary = "초대 코드 재발급 (방장)", description = "이전 코드는 바로 쓸 수 없게 됩니다.")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(방장이 아님)")
+	@PostMapping("/{groupId}/invite-code")
+	public InviteCodeResponse regenerateInviteCode(@AuthenticationPrincipal String userId,
+		@PathVariable String groupId) {
+		return groupService.regenerateInviteCode(userId, groupId);
+	}
+
+	@Operation(summary = "그룹 삭제 (방장)")
+	@ApiResponse(responseCode = "204", description = "삭제 성공 (멤버도 함께 지워짐)")
+	@ApiResponse(responseCode = "403", description = "FORBIDDEN(방장이 아님)")
+	@DeleteMapping("/{groupId}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void delete(@AuthenticationPrincipal String userId, @PathVariable String groupId) {
+		groupService.delete(userId, groupId);
+	}
+}

@@ -44,9 +44,14 @@ public class UserService {
 
 	// 이미지가 없거나 저장소가 꺼져 있으면 null. 주소는 서명만 하므로 저장소에 요청을 보내지 않는다
 	private String profileImageUrl(User user) {
-		if (user.getProfileImageKey() == null || !storage.enabled()) {
+		return profileImageUrlOf(user.getProfileImageKey());
+	}
+
+	/** 프로필 이미지 key의 읽기 주소(Presigned GET). key가 없거나 저장소가 꺼져 있으면 null. 다른 기능(그룹 멤버 목록)도 쓴다. */
+	public String profileImageUrlOf(String profileImageKey) {
+		if (profileImageKey == null || !storage.enabled()) {
 			return null;
 		}
-		return storage.presignRead(user.getProfileImageKey(), readUrlTtl).toString();
+		return storage.presignRead(profileImageKey, readUrlTtl).toString();
 	}
 }
