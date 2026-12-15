@@ -179,3 +179,8 @@ app:
   # Refresh Token 쿠키 Path. 브라우저가 API를 부르는 경로와 같아야 쿠키가 전송된다.
   # 로컬(프론트가 API를 직접 호출)은 /auth, 프론트가 /api/... 로 프록시하면 /api/auth (환경변수 REFRESH_COOKIE_PATH)
   refresh-cookie-path: ${REFRESH_COOKIE_PATH:/auth}
+
+group:
+  feed:
+    # 30일 지난 그룹 활동 피드를 지우는 시각 (Asia/Seoul). 테스트에서는 "-"로 끈다(build.gradle)
+    cleanup-cron: "0 30 4 * * *"

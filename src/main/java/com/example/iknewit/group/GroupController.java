@@ -2,6 +2,8 @@ package com.example.iknewit.group;
 
 import com.example.iknewit.group.dto.GroupAttendanceResponse;
 import com.example.iknewit.group.dto.GroupCreateRequest;
+import com.example.iknewit.group.dto.GroupFeedResponse;
+import com.example.iknewit.group.dto.GroupFeedResponse.ReactionResponse;
 import com.example.iknewit.group.dto.GroupDetailResponse;
 import com.example.iknewit.group.dto.GroupJoinRequest;
 import com.example.iknewit.group.dto.GroupListResponse;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -32,11 +35,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class GroupController {
 
 	private final GroupActivityService activityService;
+	private final GroupFeedService feedService;
 
 	private final GroupService groupService;
 
-	public GroupController(GroupService groupService, GroupActivityService activityService) {
+	public GroupController(GroupService groupService, GroupActivityService activityService,
+		GroupFeedService feedService) {
 		this.activityService = activityService;
+		this.feedService = feedService;
 		this.groupService = groupService;
 	}
 
@@ -172,5 +178,28 @@ public class GroupController {
 	public void poke(@AuthenticationPrincipal String userId, @PathVariable String groupId,
 		@PathVariable String memberUserId) {
 		activityService.poke(userId, groupId, memberUserId);
+	}
+
+	@Operation(summary = "활동 피드 (멤버)",
+		description = "서버가 만든 소식(LEARNED 학습 완료·STREAK_MILESTONE 개인 스트릭 달성·GROUP_STREAK_MILESTONE 그룹 스트릭 달성)을 "
+			+ "최신순으로 줍니다. 30일 보관. cursor는 마지막으로 받은 feedId, limit 1~50(기본 20). 멤버가 아니면 403.")
+	@GetMapping("/{groupId}/feed")
+	public GroupFeedResponse feed(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@RequestParam(required = false) String cursor, @RequestParam(required = false) String limit) {
+		return feedService.feed(userId, groupId, cursor, limit);
+	}
+
+	@Operation(summary = "응원 리액션 켜기 (멤버)", description = "emoji: CLAP(👏)·FIRE(🔥)·MUSCLE(💪). 이미 켜져 있으면 그대로입니다.")
+	@PutMapping("/{groupId}/feed/{feedId}/reactions/{emoji}")
+	public ReactionResponse addReaction(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@PathVariable String feedId, @PathVariable String emoji) {
+		return feedService.react(userId, groupId, feedId, emoji, true);
+	}
+
+	@Operation(summary = "응원 리액션 끄기 (멤버)", description = "이미 꺼져 있으면 그대로입니다.")
+	@DeleteMapping("/{groupId}/feed/{feedId}/reactions/{emoji}")
+	public ReactionResponse removeReaction(@AuthenticationPrincipal String userId, @PathVariable String groupId,
+		@PathVariable String feedId, @PathVariable String emoji) {
+		return feedService.react(userId, groupId, feedId, emoji, false);
 	}
 }

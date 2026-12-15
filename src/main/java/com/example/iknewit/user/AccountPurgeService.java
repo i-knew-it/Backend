@@ -29,7 +29,7 @@ public class AccountPurgeService {
 	static final List<String> USER_CHILD_TABLES = List.of(
 		"answers", "daily_question_assignments", "user_levels", "user_streaks",
 		"refresh_tokens", "password_reset_tokens", "user_fcm_tokens", "user_notification_settings",
-		"notification_logs", "free_chat_messages", "free_chat_daily_usage", "group_pokes", "group_members");
+		"notification_logs", "free_chat_messages", "free_chat_daily_usage", "group_pokes", "group_feed_reactions", "group_feed_items", "group_members");
 
 	private final UserRepository userRepository;
 	private final JdbcTemplate jdbcTemplate;
