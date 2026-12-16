@@ -1,4 +1,5 @@
 # 운영 프로필 (민감한 값은 환경변수로 주입)
+# 꼭 필요한 환경변수가 빠지면 ProductionSettingsCheck가 빠진 이름을 모두 알려 주고 기동을 멈춘다. 목록은 .env.prod.example
 
 # API 문서 노출 차단
 springdoc:
@@ -16,6 +17,18 @@ server:
 
 # 메일: AWS SES SMTP 등 인증이 필요한 서버를 가정 (MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM은 환경변수)
 spring:
+  datasource:
+    # RDS와 암호화해서 통신하고, AWS RDS CA로 서버 인증서와 호스트명까지 확인한다(verify-full). require는 암호화만 하고 상대가
+    # 진짜 우리 DB인지는 확인하지 않는다(PR #94 리뷰). CA 파일은 이미지에 들어 있다(Dockerfile).
+    # TLS가 없는 로컬 DB로 운영 모드를 확인할 때만 DB_SSL_MODE=disable(로컬 호스트에서만 허용, ProductionSettingsCheck)
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME:iknewit}?sslmode=${DB_SSL_MODE:verify-full}&sslrootcert=${DB_SSL_ROOT_CERT:/app/rds-ca.pem}
+  jpa:
+    # 로컬처럼 모든 SQL을 찍으면 로그가 커지고 필요한 로그를 찾기 어렵다
+    show-sql: false
+  lifecycle:
+    # 종료 신호를 받으면 새 요청은 거절하고 처리 중인 요청을 이 시간까지 기다린다(server.shutdown 기본값이 graceful).
+    # 컨테이너를 멈출 때 기다리는 시간(docker stop -t, 기본 10초)은 이보다 길어야 한다
+    timeout-per-shutdown-phase: 30s
   mail:
     properties:
       mail.smtp.auth: true

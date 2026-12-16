@@ -3,7 +3,7 @@ spring:
     name: iknewit
 
   datasource:
-    url: jdbc:postgresql://localhost:5432/${DB_NAME:iknewit}
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:iknewit}
     username: ${DB_USERNAME:iknewit}
     password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
