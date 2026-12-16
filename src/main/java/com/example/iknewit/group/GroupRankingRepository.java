@@ -82,6 +82,15 @@ public class GroupRankingRepository {
 			new MapSqlParameterSource("weekStart", Date.valueOf(weekStart))) == 1;
 	}
 
+	/**
+	 * 모든 그룹 행을 id 순으로 잠근다(FOR SHARE). 확정이 끝날 때까지 그룹 수정(순위 참여 끄기 등)·삭제가 기다리고, 먼저 진행 중이던
+	 * 변경은 그 커밋을 기다린다. 다른 그룹 작업과 같은 id 순서라 교착이 없다.
+	 */
+	public void lockAllGroups() {
+		jdbc.query("select id from study_groups order by id for share", rs -> {
+		});
+	}
+
 	/** 확정한 주에 저장한 그룹 수를 남긴다. */
 	public void completeRun(LocalDate weekStart, int groupCount) {
 		jdbc.update("update group_weekly_ranking_runs set group_count = :groupCount where week_start = :weekStart",

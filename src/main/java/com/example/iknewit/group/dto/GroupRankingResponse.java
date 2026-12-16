@@ -11,9 +11,12 @@ import java.util.List;
 public record GroupRankingResponse(String week, LocalDate weekStart, LocalDate weekEnd, LocalDate asOf, boolean finalized,
 	List<RankingItemResponse> items, List<MyGroupRankingResponse> myGroups) {
 
-	/** 참여율 = learnedSlots / totalSlots(소수 둘째 자리 반올림). 참여율이 같으면 rank가 같다(공동 순위). */
+	/**
+	 * 참여율 = 학습한 칸 / 전체 칸(소수 둘째 자리 반올림). 참여율이 같으면 rank가 같다(공동 순위).
+	 * learnedSlots·totalSlots는 내가 멤버가 아닌 비공개 그룹이면 null이다.
+	 */
 	public record RankingItemResponse(int rank, String groupId, String name, String visibility, int memberCount,
-		double participationRate, int learnedSlots, int totalSlots, boolean joined) {
+		double participationRate, Integer learnedSlots, Integer totalSlots, boolean joined) {
 	}
 
 	/**

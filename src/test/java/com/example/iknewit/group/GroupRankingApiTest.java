@@ -187,24 +187,33 @@ class GroupRankingApiTest {
 			.andExpect(jsonPath("$.items.length()").value(3))
 			.andExpect(jsonPath("$.items[0].groupId").value(b.id()))
 			.andExpect(jsonPath("$.items[0].rank").value(1))
-			.andExpect(jsonPath("$.items[0].learnedSlots").value(8))
-			.andExpect(jsonPath("$.items[0].totalSlots").value(12))
+			// 멤버가 아닌 비공개 그룹은 칸 수를 숨긴다
+			.andExpect(jsonPath("$.items[0].learnedSlots").isEmpty())
+			.andExpect(jsonPath("$.items[0].totalSlots").isEmpty())
+			.andExpect(jsonPath("$.items[0].memberCount").value(4))
 			.andExpect(jsonPath("$.items[0].participationRate").value(0.67))
 			.andExpect(jsonPath("$.items[0].joined").value(false))
 			.andExpect(jsonPath("$.items[1].groupId").value(a.id()))
 			.andExpect(jsonPath("$.items[1].rank").value(1))
 			.andExpect(jsonPath("$.items[1].joined").value(true))
+			.andExpect(jsonPath("$.items[1].learnedSlots").value(6))
+			.andExpect(jsonPath("$.items[1].totalSlots").value(9))
 			.andExpect(jsonPath("$.items[1].visibility").value("PRIVATE"))
 			.andExpect(jsonPath("$.items[1].name").value("순위 A"))
 			.andExpect(jsonPath("$.items[2].groupId").value(c.id()))
 			.andExpect(jsonPath("$.items[2].rank").value(3))
-			.andExpect(jsonPath("$.items[2].learnedSlots").value(3))
-			.andExpect(jsonPath("$.items[2].totalSlots").value(7))
 			.andExpect(jsonPath("$.items[2].participationRate").value(0.43))
 			.andExpect(jsonPath("$.myGroups.length()").value(1))
 			.andExpect(jsonPath("$.myGroups[0].groupId").value(a.id()))
 			.andExpect(jsonPath("$.myGroups[0].status").value("RANKED"))
 			.andExpect(jsonPath("$.myGroups[0].rank").value(1));
+
+		// 공개 그룹이면 멤버가 아니어도 칸 수가 보인다
+		jdbcTemplate.update("update study_groups set visibility = 'PUBLIC' where id = ?", c.id());
+		rankings(a.member(0), null).andExpect(status().isOk())
+			.andExpect(jsonPath("$.items[2].groupId").value(c.id()))
+			.andExpect(jsonPath("$.items[2].learnedSlots").value(3))
+			.andExpect(jsonPath("$.items[2].totalSlots").value(7));
 	}
 
 	@Test
@@ -293,7 +302,7 @@ class GroupRankingApiTest {
 			.andExpect(jsonPath("$.items[0].rank").value(1))
 			.andExpect(jsonPath("$.items[1].groupId").value(b.id()))
 			.andExpect(jsonPath("$.items[1].rank").value(2))
-			.andExpect(jsonPath("$.items[1].learnedSlots").value(1))
+			.andExpect(jsonPath("$.items[1].participationRate").value(0.05)) // 21칸 중 1칸
 			.andExpect(jsonPath("$.items[1].memberCount").value(3));
 		// 지난주 확정 뒤에 만든 그룹은 기록이 없다
 		Group fresh = group("새 그룹", 3);

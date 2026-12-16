@@ -81,8 +81,7 @@ public class GroupRankingService {
 		List<RankingItemResponse> items = groups.stream()
 			.filter(g -> g.status() == GroupRankingStatus.RANKED)
 			.limit(TOP_LIMIT)
-			.map(g -> new RankingItemResponse(g.rank(), g.groupId(), g.name(), g.visibility(), g.memberCount(),
-				rate(g), g.learnedSlots(), g.totalSlots(), myIds.contains(g.groupId())))
+			.map(g -> item(g, myIds.contains(g.groupId())))
 			.toList();
 		Map<String, RankedGroup> byId = groups.stream().collect(Collectors.toMap(RankedGroup::groupId, Function.identity()));
 		List<MyGroupRankingResponse> myGroups = mine.stream().map(v -> {
@@ -113,6 +112,10 @@ public class GroupRankingService {
 		if (!rankingRepository.claimRun(weekStart)) {
 			return OptionalInt.empty();
 		}
+		// 집계보다 먼저 그룹 행을 잠근다. 잠그지 않으면 집계와 저장 사이에 커밋된 순위 참여 끄기를 놓치고, 그룹이 지워지면
+		// 외래키 오류로 그 주의 확정 전체가 롤백된다(PR #92 2차 리뷰, GroupConcurrencyTest로 재현). READ COMMITTED라
+		// 잠금을 얻은 뒤의 집계는 기다린 변경을 본다
+		rankingRepository.lockAllGroups();
 		LocalDate feedDate = weekStart.plusWeeks(1);
 		int saved = 0;
 		for (RankedGroup group : rank(rankingRepository.scores(weekStart, weekStart.plusDays(6)))) {
@@ -177,6 +180,13 @@ public class GroupRankingService {
 				.thenComparing(RankedGroup::learnedSlots, Comparator.reverseOrder())
 				.thenComparing(RankedGroup::groupId))
 			.toList();
+	}
+
+	// 멤버가 아닌 비공개 그룹은 이름·인원·참여율까지만 보여 주고 칸 수는 숨긴다(2026-12-15 결정, PR #92 2차 리뷰)
+	private static RankingItemResponse item(RankedGroup g, boolean joined) {
+		boolean showSlots = joined || !GroupVisibility.PRIVATE.name().equals(g.visibility());
+		return new RankingItemResponse(g.rank(), g.groupId(), g.name(), g.visibility(), g.memberCount(), rate(g),
+			showSlots ? g.learnedSlots() : null, showSlots ? g.totalSlots() : null, joined);
 	}
 
 	private static double rate(RankedGroup g) {
