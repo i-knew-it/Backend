@@ -41,13 +41,27 @@ class ProductionSettingsCheckTest {
 	void 로컬용_주소나_꺼진_채팅_한도는_거절한다() {
 		MockEnvironment env = complete();
 		env.setProperty("FRONTEND_URL", "http://localhost:3000");
-		env.setProperty("CHAT_FREE_DAILY_LIMIT", "0");
+		env.setProperty("chat.free.daily-limit", "0");
 		assertThat(ProductionSettingsCheck.findProblems(env)).hasSize(2)
 			.anyMatch(p -> p.startsWith("FRONTEND_URL")).anyMatch(p -> p.startsWith("CHAT_FREE_DAILY_LIMIT"));
-		env.setProperty("CHAT_FREE_DAILY_LIMIT", "-1");
+		env.setProperty("chat.free.daily-limit", "-1");
 		assertThat(ProductionSettingsCheck.findProblems(env)).hasSize(2);
-		env.setProperty("CHAT_FREE_DAILY_LIMIT", "30");
+		env.setProperty("chat.free.daily-limit", "30");
 		assertThat(ProductionSettingsCheck.findProblems(env)).hasSize(1);
+	}
+
+	@Test
+	void 원격_DB에서는_인증서_확인을_끌_수_없다() {
+		MockEnvironment env = complete();
+		env.setProperty("DB_HOST", "iknewit.abc.ap-northeast-2.rds.amazonaws.com");
+		env.setProperty("DB_SSL_MODE", "verify-full");
+		assertThat(ProductionSettingsCheck.findProblems(env)).isEmpty();
+		for (String mode : new String[] {"disable", "require"}) {
+			env.setProperty("DB_SSL_MODE", mode);
+			assertThat(ProductionSettingsCheck.findProblems(env)).singleElement().asString().startsWith("DB_SSL_MODE");
+		}
+		env.setProperty("DB_HOST", "postgres");
+		assertThat(ProductionSettingsCheck.findProblems(env)).isEmpty();
 	}
 
 	@Test

@@ -5,6 +5,7 @@
 !gradlew
 !gradle
 !src
+!deploy/rds-ca-ap-northeast-2.pem
 src/test
 **/application-local.yaml
 **/application-local.yml

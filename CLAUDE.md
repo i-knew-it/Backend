@@ -404,7 +404,7 @@ GET    /admin/ai-usage
 
 ## 배포 전 체크리스트
 
-**운영 환경변수 목록은 `.env.prod.example`이다.** `prod` 프로필은 기동할 때 필수 환경변수가 빠졌거나 로컬용 값이면(`http://` 주소, 채팅 한도 0 이하) 빠진 이름을 한 번에 모두 알려 주고 켜지지 않는다(`ProductionSettingsCheck`, DB 연결·마이그레이션보다 먼저). 운영에서 빠지면 조용히 실패하는 환경변수를 새로 만들면 그 목록과 `.env.prod.example`에 함께 추가한다. 서버는 `Dockerfile` 이미지로 실행하고, 멈출 때는 `docker stop -t 40`처럼 종료 대기(30초)보다 길게 기다린다. DB는 RDS(`DB_HOST`, TLS 필수 `DB_SSL_MODE=require`).
+**운영 환경변수 목록은 `.env.prod.example`이다.** `prod` 프로필은 기동할 때 필수 환경변수가 빠졌거나 로컬용 값이면(`http://` 주소, 채팅 한도 0 이하) 빠진 이름을 한 번에 모두 알려 주고 켜지지 않는다(`ProductionSettingsCheck`, DB 연결·마이그레이션보다 먼저). 운영에서 빠지면 조용히 실패하는 환경변수를 새로 만들면 그 목록과 `.env.prod.example`에 함께 추가한다. 서버는 `Dockerfile` 이미지로 실행하고, 멈출 때는 `docker stop -t 40`처럼 종료 대기(30초)보다 길게 기다린다. DB는 RDS(`DB_HOST`)이고 이미지에 든 AWS CA(`deploy/rds-ca-ap-northeast-2.pem`)로 서버 인증서와 호스트명까지 확인한다(`sslmode=verify-full`, 원격 DB에서는 끌 수 없음). 컨테이너 포트는 `127.0.0.1`에만 열고 `--restart unless-stopped`로 실행한다.
 
 운영 배포(노션 "Day 26-27: CI/CD · 배포") 전에 반드시 확인한다. 로컬에서는 일부러 꺼 두거나 가짜로 둔 것들이다.
 

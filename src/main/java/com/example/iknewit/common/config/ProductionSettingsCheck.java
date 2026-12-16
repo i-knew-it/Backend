@@ -46,7 +46,15 @@ public class ProductionSettingsCheck implements EnvironmentPostProcessor, Ordere
 				problems.add(name + ": https:// 주소여야 합니다");
 			}
 		}
-		String chatLimit = environment.getProperty("CHAT_FREE_DAILY_LIMIT");
+		// 인증서 확인을 끄는 것은 이 컴퓨터나 같은 Docker 네트워크의 DB(점이 없는 이름)일 때만 허용한다
+		String sslMode = environment.getProperty("DB_SSL_MODE");
+		String dbHost = environment.getProperty("DB_HOST");
+		if (StringUtils.hasText(sslMode) && !sslMode.equals("verify-full") && StringUtils.hasText(dbHost)
+			&& dbHost.contains(".") && !dbHost.equals("127.0.0.1")) {
+			problems.add("DB_SSL_MODE: 원격 DB에는 verify-full만 쓸 수 있습니다(비워 두면 verify-full)");
+		}
+		// 환경변수가 아니라 앱이 실제로 쓰는 최종 값을 본다(다른 설정이 환경변수보다 우선할 수 있다)
+		String chatLimit = environment.getProperty("chat.free.daily-limit");
 		if (StringUtils.hasText(chatLimit) && !chatLimit.strip().matches("0*[1-9]\\d*")) {
 			problems.add("CHAT_FREE_DAILY_LIMIT: 1 이상이어야 합니다(0 이하면 자유 채팅 한도가 꺼져 AI 비용이 제한되지 않습니다)");
 		}
