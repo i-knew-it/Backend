@@ -7,6 +7,7 @@ import com.example.iknewit.group.dto.GroupFeedResponse.ReactionResponse;
 import com.example.iknewit.group.dto.GroupDetailResponse;
 import com.example.iknewit.group.dto.GroupJoinRequest;
 import com.example.iknewit.group.dto.GroupListResponse;
+import com.example.iknewit.group.dto.GroupRankingResponse;
 import com.example.iknewit.group.dto.GroupOwnerRequest;
 import com.example.iknewit.group.dto.GroupUpdateRequest;
 import com.example.iknewit.group.dto.InviteCodeResponse;
@@ -36,13 +37,15 @@ public class GroupController {
 
 	private final GroupActivityService activityService;
 	private final GroupFeedService feedService;
+	private final GroupRankingService rankingService;
 
 	private final GroupService groupService;
 
 	public GroupController(GroupService groupService, GroupActivityService activityService,
-		GroupFeedService feedService) {
+		GroupFeedService feedService, GroupRankingService rankingService) {
 		this.activityService = activityService;
 		this.feedService = feedService;
+		this.rankingService = rankingService;
 		this.groupService = groupService;
 	}
 
@@ -74,6 +77,17 @@ public class GroupController {
 		@Parameter(description = "이전 응답의 nextCursor") @RequestParam(required = false) String cursor,
 		@Parameter(description = "페이지 크기 (1~50, 기본 20)") @RequestParam(required = false) String limit) {
 		return groupService.publicGroups(userId, query, cursor, limit);
+	}
+
+	@Operation(summary = "그룹 간 주간 순위",
+		description = "week=current(기본, 이번 주 월요일~오늘, 한국 시간)·last(지난주, 확정 전이면 finalized=false). 순위는 주간 참여율"
+			+ "(멤버마다 가입한 날부터 센 칸 중 학습한 칸의 비율)이고 같으면 공동 순위입니다. 활동 중인 멤버 3명 이상이고 순위 참여를 켠 "
+			+ "그룹만 들며 items는 상위 50개, myGroups는 내 그룹 전부(빠졌으면 status로 이유)입니다.")
+	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(week가 current·last가 아님)")
+	@GetMapping("/rankings")
+	public GroupRankingResponse rankings(@AuthenticationPrincipal String userId,
+		@Parameter(description = "current(기본) 또는 last") @RequestParam(required = false) String week) {
+		return rankingService.rankings(userId, week);
 	}
 
 	@Operation(summary = "그룹 상세",

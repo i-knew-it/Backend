@@ -17,9 +17,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class GroupFeedRepository {
 
-	/** 피드 한 줄. userId·nickname·profileImageKey는 그룹 스트릭 소식이면 null이다. */
+	/** 피드 한 줄. userId·nickname·profileImageKey는 그룹 스트릭·지난주 순위 소식이면 null이다. */
 	public record FeedRow(String id, String type, String userId, String nickname, String profileImageKey,
-		String conceptTag, Integer streak, Instant createdAt) {
+		String conceptTag, Integer streak, Integer rank, Instant createdAt) {
 	}
 
 	private final NamedParameterJdbcTemplate jdbc;
@@ -43,6 +43,14 @@ public class GroupFeedRepository {
 			params(id, groupId, null, GroupFeedType.GROUP_STREAK_MILESTONE, null, streak, feedDate)) == 1;
 	}
 
+	/** 지난주 순위 소식은 그룹·날짜(순위를 확정한 주의 다음 월요일)당 하나. 이미 있으면 아무것도 하지 않는다. */
+	public boolean insertWeeklyRank(String id, String groupId, int rank, LocalDate feedDate) {
+		return jdbc.update("insert into group_feed_items (id, group_id, user_id, type, rank, feed_date, created_at) "
+				+ "values (:id, :groupId, null, :type, :rank, :feedDate, now()) "
+				+ "on conflict (group_id, feed_date) where type = 'WEEKLY_RANK' do nothing",
+			params(id, groupId, null, GroupFeedType.WEEKLY_RANK, null, null, feedDate).addValue("rank", rank)) == 1;
+	}
+
 	private static MapSqlParameterSource params(String id, String groupId, String userId, GroupFeedType type,
 		String conceptTag, Integer streak, LocalDate feedDate) {
 		return new MapSqlParameterSource().addValue("id", id).addValue("groupId", groupId).addValue("userId", userId)
@@ -57,7 +65,7 @@ public class GroupFeedRepository {
 	public List<FeedRow> findPage(String groupId, String afterId, int limit) {
 		MapSqlParameterSource params = new MapSqlParameterSource().addValue("groupId", groupId).addValue("limit", limit);
 		StringBuilder sql = new StringBuilder(
-			"select f.id, f.type, f.user_id, u.nickname, u.profile_image_key, f.concept_tag, f.streak, f.created_at "
+			"select f.id, f.type, f.user_id, u.nickname, u.profile_image_key, f.concept_tag, f.streak, f.rank, f.created_at "
 				+ "from group_feed_items f left join users u on u.id = f.user_id "
 				+ "where f.group_id = :groupId and (f.user_id is null or u.deleted_at is null) ");
 		if (afterId != null) {
@@ -67,7 +75,7 @@ public class GroupFeedRepository {
 		sql.append("order by f.id desc limit :limit");
 		return jdbc.query(sql.toString(), params, (rs, i) -> new FeedRow(rs.getString("id"), rs.getString("type"),
 			rs.getString("user_id"), rs.getString("nickname"), rs.getString("profile_image_key"),
-			rs.getString("concept_tag"), (Integer) rs.getObject("streak"),
+			rs.getString("concept_tag"), (Integer) rs.getObject("streak"), (Integer) rs.getObject("rank"),
 			rs.getTimestamp("created_at").toInstant()));
 	}
 

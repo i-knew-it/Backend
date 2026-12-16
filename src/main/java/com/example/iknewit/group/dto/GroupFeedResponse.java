@@ -8,11 +8,11 @@ import java.util.Map;
 public record GroupFeedResponse(List<FeedItemResponse> items, String nextCursor) {
 
 	/**
-	 * 소식 하나. actor는 그룹 스트릭 소식이면 null, conceptTag는 학습 완료 소식만, streak는 스트릭 달성 소식만 값이 있다.
-	 * reactions는 CLAP·FIRE·MUSCLE 수(없으면 0), myReactions는 내가 누른 종류.
+	 * 소식 하나. actor는 그룹 스트릭·지난주 순위 소식이면 null, conceptTag는 학습 완료 소식만, streak는 스트릭 달성 소식만,
+	 * rank는 지난주 순위 소식(WEEKLY_RANK)만 값이 있다. reactions는 CLAP·FIRE·MUSCLE 수(없으면 0), myReactions는 내가 누른 종류.
 	 */
 	public record FeedItemResponse(String feedId, String type, ActorResponse actor, String conceptTag, Integer streak,
-		Instant createdAt, Map<String, Integer> reactions, List<String> myReactions) {
+		Integer rank, Instant createdAt, Map<String, Integer> reactions, List<String> myReactions) {
 	}
 
 	public record ActorResponse(String userId, String nickname, String profileImageUrl) {

@@ -14,6 +14,9 @@ import com.example.iknewit.group.dto.GroupCreateRequest;
 import com.example.iknewit.user.AuthProvider;
 import com.example.iknewit.user.User;
 import com.example.iknewit.user.UserRepository;
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -48,6 +51,8 @@ class GroupConcurrencyTest {
 	@Autowired
 	GroupOwnership groupOwnership;
 	@Autowired
+	GroupRankingService rankingService;
+	@Autowired
 	TransactionTemplate transactionTemplate;
 	// 탈퇴 처리가 그룹 행을 잠그기 직전에 멈추게 하려고 감싼다(그 밖의 호출은 실제 메서드 그대로)
 	@MockitoSpyBean
@@ -75,11 +80,16 @@ class GroupConcurrencyTest {
 		}).when(groupRepository).findByIdForUpdate(anyString());
 	}
 
+	// 순위 확정은 DB의 모든 그룹을 저장하므로 아주 옛날 주(월요일)를 쓴다. 이 테스트가 가입일을 옮긴 그룹만 집계에 들어간다
+	private static final LocalDate OLD_WEEK = LocalDate.of(2001, 1, 1);
+
 	private final List<String> userIds = new ArrayList<>();
 	private final List<String> groupIds = new ArrayList<>();
 
 	@AfterEach
 	void cleanUp() {
+		jdbcTemplate.update("delete from group_weekly_rankings where week_start = ?", Date.valueOf(OLD_WEEK));
+		jdbcTemplate.update("delete from group_weekly_ranking_runs where week_start = ?", Date.valueOf(OLD_WEEK));
 		for (String groupId : groupIds) {
 			jdbcTemplate.update("delete from study_groups where id = ?", groupId);
 		}
@@ -272,5 +282,68 @@ class GroupConcurrencyTest {
 		// 가장 오래된 멤버(older)가 아니라 직접 고른 chosen이 방장으로 남는다
 		assertThat(role(groupId, chosen)).isEqualTo("OWNER");
 		assertThat(role(groupId, older)).isEqualTo("MEMBER");
+	}
+
+	// 멤버 3명이 OLD_WEEK 전부터 있던 그룹
+	private String oldGroup() {
+		String groupId = createGroup(saveUser(), 10);
+		groupService.joinPublic(saveUser().getId(), groupId);
+		groupService.joinPublic(saveUser().getId(), groupId);
+		jdbcTemplate.update("update group_members set created_at = ? where group_id = ?",
+			Timestamp.valueOf("2000-12-01 12:00:00"), groupId);
+		return groupId;
+	}
+
+	/**
+	 * 방장의 변경(change)을 커밋하기 직전에 순위 확정을 다른 스레드에서 출발시키고, 확정이 끝나거나 2초가 지나면 변경을 커밋한다.
+	 * 확정이 그룹 행을 잠그고 집계하면 변경이 커밋될 때까지 기다렸다가 바뀐 상태를 읽고, 잠그지 않으면 옛 상태로 집계한다.
+	 */
+	private void finalizeWhileChanging(Runnable change) throws Exception {
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		try {
+			Future<?> finalizing = transactionTemplate.execute(status -> {
+				change.run();
+				Future<?> f = pool.submit(() -> rankingService.finalizeWeek(OLD_WEEK));
+				try {
+					f.get(2, TimeUnit.SECONDS);
+				} catch (java.util.concurrent.TimeoutException blockedByLock) {
+					// 그룹 잠금에 막힘: 커밋하면 풀린다
+				} catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+				return f;
+			});
+			finalizing.get(20, TimeUnit.SECONDS);
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	private List<String> storedStatus(String groupId) {
+		return jdbcTemplate.queryForList("select status from group_weekly_rankings where week_start = ? and group_id = ?",
+			String.class, Date.valueOf(OLD_WEEK), groupId);
+	}
+
+	@Test
+	void 순위_확정_중에_방장이_순위_참여를_끄면_순위와_소식에_넣지_않는다() throws Exception {
+		String groupId = oldGroup();
+
+		finalizeWhileChanging(() -> jdbcTemplate.update("update study_groups set ranking_enabled = false where id = ?",
+			groupId));
+
+		assertThat(storedStatus(groupId)).containsExactly("RANKING_DISABLED");
+		assertThat(jdbcTemplate.queryForObject("select count(*) from group_feed_items where group_id = ? "
+			+ "and type = 'WEEKLY_RANK'", Integer.class, groupId)).isZero();
+	}
+
+	@Test
+	void 순위_확정_중에_그룹이_지워져도_다른_그룹의_확정은_저장된다() throws Exception {
+		String deleted = oldGroup();
+		String other = oldGroup();
+
+		finalizeWhileChanging(() -> jdbcTemplate.update("delete from study_groups where id = ?", deleted));
+
+		assertThat(storedStatus(other)).containsExactly("RANKED");
+		assertThat(storedStatus(deleted)).isEmpty();
 	}
 }

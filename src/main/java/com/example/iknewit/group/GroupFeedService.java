@@ -117,7 +117,7 @@ public class GroupFeedService {
 			return new FeedItemResponse(row.id(), row.type(),
 				row.userId() == null ? null
 					: new ActorResponse(row.userId(), row.nickname(), userService.profileImageUrlOf(row.profileImageKey())),
-				row.conceptTag(), row.streak(), row.createdAt(), withZeros(state == null ? null : state.counts()),
+				row.conceptTag(), row.streak(), row.rank(), row.createdAt(), withZeros(state == null ? null : state.counts()),
 				state == null ? List.of() : state.mine());
 		}).toList();
 		return new GroupFeedResponse(items, hasNext ? page.get(page.size() - 1).id() : null);
