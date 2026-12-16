@@ -404,15 +404,17 @@ GET    /admin/ai-usage
 
 ## 배포 전 체크리스트
 
+**운영 환경변수 목록은 `.env.prod.example`이다.** `prod` 프로필은 기동할 때 필수 환경변수가 빠졌거나 로컬용 값이면(`http://` 주소, 채팅 한도 0 이하) 빠진 이름을 한 번에 모두 알려 주고 켜지지 않는다(`ProductionSettingsCheck`, DB 연결·마이그레이션보다 먼저). 운영에서 빠지면 조용히 실패하는 환경변수를 새로 만들면 그 목록과 `.env.prod.example`에 함께 추가한다. 서버는 `Dockerfile` 이미지로 실행하고, 멈출 때는 `docker stop -t 40`처럼 종료 대기(30초)보다 길게 기다린다. DB는 RDS(`DB_HOST`, TLS 필수 `DB_SSL_MODE=require`).
+
 운영 배포(노션 "Day 26-27: CI/CD · 배포") 전에 반드시 확인한다. 로컬에서는 일부러 꺼 두거나 가짜로 둔 것들이다.
 
-- [ ] **메일을 Mailpit에서 실제 SMTP(AWS SES)로 바꾼다.** 로컬 기본값(`application.yaml`)은 Mailpit(`localhost:1025`, 외부로 나가지 않는 가짜 메일 서버)이다. 운영 환경변수에 `MAIL_HOST`·`MAIL_PORT`·`MAIL_USERNAME`·`MAIL_PASSWORD`(SES SMTP 자격 증명)·`MAIL_FROM`(SES에서 인증한 주소)을 넣는다. SMTP 인증·STARTTLS는 `application-prod.yaml`이 이미 켠다. **`MAIL_HOST`를 빠뜨리면 운영에서도 `localhost:1025`로 보내려다 조용히 실패한다**(메일 발송 실패는 경고 로그만 남고 요청은 성공 처리되므로 인증번호·비밀번호 재설정 메일이 안 가는데 아무도 모른다). 배포 직후 서버 로그에 `메일 발송 실패`가 없는지 본다
+- [ ] **메일을 Mailpit에서 실제 SMTP(AWS SES)로 바꾼다.** 로컬 기본값(`application.yaml`)은 Mailpit(`localhost:1025`, 외부로 나가지 않는 가짜 메일 서버)이다. 운영 환경변수에 `MAIL_HOST`·`MAIL_PORT`·`MAIL_USERNAME`·`MAIL_PASSWORD`(SES SMTP 자격 증명)·`MAIL_FROM`(SES에서 인증한 주소)을 넣는다. SMTP 인증·STARTTLS는 `application-prod.yaml`이 이미 켠다. **`MAIL_HOST` 등을 빠뜨리면 기동하지 않지만, 값이 틀리면 조용히 실패한다**(메일 발송 실패는 경고 로그만 남고 요청은 성공 처리되므로 인증번호·비밀번호 재설정 메일이 안 가는데 아무도 모른다). 배포 직후 서버 로그에 `메일 발송 실패`가 없는지 본다
 - [x] **SES 샌드박스를 해제한다**(프로덕션 액세스 요청, 2026-12-16 서울 지역 승인, `anunjul.app` DKIM 인증 완료). 샌드박스에서는 SES에 인증된 주소로만 보낼 수 있어서 일반 사용자는 인증번호를 받지 못한다. `MAIL_FROM`의 도메인 인증(DKIM)도 확인한다
 - [ ] **실제 받은편지함으로 한 번 받아 본다**: 탈퇴·복구 인증번호(구글 계정), 비밀번호 재설정 링크. 스팸함으로 가는지도 본다. 메일 내용과 앱 흐름은 2026-12-11에 로컬 Mailpit으로 확인했다(인증번호 추출 → 복구 → 탈퇴까지 성공)
 - [ ] **FCM 실제 수신 1회**: 지금까지 로컬 HTTP 서버로만 검증했다(`FIREBASE_CREDENTIALS_PATH`가 비면 발송이 꺼진 채 기동한다)
 - [ ] `FORWARD_HEADERS_STRATEGY`: 프록시(Vercel rewrite) 뒤에서 실제 클라이언트 IP를 받는지 확인한 뒤 켠다(보안 규칙 참고)
-- [ ] `CHAT_FREE_DAILY_LIMIT`를 0 이하로 두지 않는다(0이면 자유 채팅 한도가 꺼진다)
-- [ ] **프로필 이미지용 S3 버킷을 만든다**(서울 리전, 퍼블릭 액세스 차단 유지). 운영 환경변수는 `STORAGE_BUCKET`(필수)·`STORAGE_REGION`(기본 ap-northeast-2)만 넣고 `STORAGE_ENDPOINT`·`STORAGE_ACCESS_KEY`·`STORAGE_SECRET_KEY`는 비운다(EC2 역할 사용). **`STORAGE_BUCKET`을 빠뜨리면 이미지 기능이 꺼진 채 기동한다**(API 503)
+- [x] `CHAT_FREE_DAILY_LIMIT`를 0 이하로 두지 않는다(운영에서 0 이하면 기동하지 않는다)
+- [ ] **프로필 이미지용 S3 버킷을 만든다**(서울 리전, 퍼블릭 액세스 차단 유지). 운영 환경변수는 `STORAGE_BUCKET`(필수)·`STORAGE_REGION`(기본 ap-northeast-2)만 넣고 `STORAGE_ENDPOINT`·`STORAGE_ACCESS_KEY`·`STORAGE_SECRET_KEY`는 비운다(EC2 역할 사용). `STORAGE_BUCKET`을 빠뜨리면 기동하지 않는다
 - [ ] **EC2 IAM 역할**에 객체 권한 `s3:PutObject`·`s3:GetObject`·`s3:DeleteObject`(리소스 `arn:aws:s3:::<버킷>/*`)와 버킷 권한 `s3:ListBucket`(리소스 `arn:aws:s3:::<버킷>`, 버킷 자체 ARN)을 준다. HEAD는 GetObject 권한이고 복사는 Get+Put이다. **`s3:ListBucket`이 없으면 없는 파일의 HEAD가 404가 아니라 403이 되어**, 업로드 전에 저장을 요청하거나 만료된 key를 보낼 때 약속한 400 대신 500이 된다(`S3ObjectStorage.head`는 404만 "없음"으로 본다, AWS HeadObject 문서, PR #86 리뷰). 키를 서버에 두지 않는다
 - [ ] **버킷 CORS**: 프론트 출처(`https://anunjul.vercel.app`)의 `PUT`(헤더 `Content-Type`)과 `GET`을 허용한다. 없으면 브라우저 직접 업로드가 막힌다
 - [ ] **수명 주기 규칙**: 접두사 `pending/`, 1일 후 만료(확인하지 않은 업로드 정리)

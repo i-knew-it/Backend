@@ -1,0 +1,10 @@
+# 이미지를 만드는 데 필요한 것만 보낸다. .env나 로컬 설정이 실수로 들어가지 않게 전부 막고 필요한 것만 연다
+*
+!build.gradle
+!settings.gradle
+!gradlew
+!gradle
+!src
+src/test
+**/application-local.yaml
+**/application-local.yml
