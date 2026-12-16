@@ -62,11 +62,30 @@ public class GroupRankingRepository {
 				rs.getInt("total_slots")));
 	}
 
-	/** 그 주의 확정 결과가 있는지. */
+	/**
+	 * 그 주를 확정했는지. 결과 행이 아니라 주마다 하나인 확정 표식(group_weekly_ranking_runs, V24)으로 본다. 결과 행으로 보면
+	 * 그룹이 없던 주는 확정해도 false이고, 확정 뒤 그 주의 그룹이 모두 지워지면 CASCADE로 다시 false가 된다(PR #92 리뷰).
+	 */
 	public boolean isFinalized(LocalDate weekStart) {
 		return Boolean.TRUE.equals(jdbc.queryForObject(
-			"select exists (select 1 from group_weekly_rankings where week_start = :weekStart)",
+			"select exists (select 1 from group_weekly_ranking_runs where week_start = :weekStart)",
 			new MapSqlParameterSource("weekStart", Date.valueOf(weekStart)), Boolean.class));
+	}
+
+	/**
+	 * 확정 표식을 먼저 넣어 그 주의 확정을 선점한다. 이미 있으면 false(이미 확정했거나, 다른 실행이 확정 중이면 그 커밋을
+	 * 기다린 뒤 false). 결과·피드와 같은 트랜잭션이라 확정이 실패하면 표식도 롤백된다.
+	 */
+	public boolean claimRun(LocalDate weekStart) {
+		return jdbc.update("insert into group_weekly_ranking_runs (week_start, group_count, finalized_at) "
+				+ "values (:weekStart, 0, now()) on conflict (week_start) do nothing",
+			new MapSqlParameterSource("weekStart", Date.valueOf(weekStart))) == 1;
+	}
+
+	/** 확정한 주에 저장한 그룹 수를 남긴다. */
+	public void completeRun(LocalDate weekStart, int groupCount) {
+		jdbc.update("update group_weekly_ranking_runs set group_count = :groupCount where week_start = :weekStart",
+			new MapSqlParameterSource("weekStart", Date.valueOf(weekStart)).addValue("groupCount", groupCount));
 	}
 
 	/** 확정 결과 한 줄을 저장한다. 이미 있으면 아무것도 하지 않고 false(두 번 확정해도 소식이 겹치지 않게). */

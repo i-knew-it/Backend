@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -63,10 +64,13 @@ public class GroupRankingService {
 	public GroupRankingResponse rankings(String userId, String week) {
 		userRepository.findByIdAndDeletedAtIsNull(userId).orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		boolean last = parseWeek(week);
-		LocalDate thisWeek = weekStartOf(today());
+		// 기준 날짜는 한 번만 읽는다. 따로 읽으면 일요일 자정을 사이에 두고 weekEnd=일요일, asOf=다음 월요일이 되어
+		// 이번 주에 8일을 넣는다(PR #92 리뷰)
+		LocalDate today = today();
+		LocalDate thisWeek = weekStartOf(today);
 		LocalDate weekStart = last ? thisWeek.minusWeeks(1) : thisWeek;
 		LocalDate weekEnd = weekStart.plusDays(6);
-		LocalDate asOf = last ? weekEnd : today();
+		LocalDate asOf = last ? weekEnd : today;
 
 		boolean finalized = last && rankingRepository.isFinalized(weekStart);
 		List<RankedGroup> groups = finalized ? sorted(rankingRepository.findWeek(weekStart))
@@ -93,20 +97,21 @@ public class GroupRankingService {
 		return new GroupRankingResponse(last ? "LAST" : "CURRENT", weekStart, weekEnd, asOf, finalized, items, myGroups);
 	}
 
-	/** 지난주(오늘 기준) 순위를 아직 확정하지 않았으면 확정한다. 저장한 그룹 수(이미 확정했으면 0). */
+	/** 지난주(오늘 기준) 순위를 아직 확정하지 않았으면 확정한다. 저장한 그룹 수, 이미 확정했으면 비어 있다. */
 	@Transactional
-	public int finalizeLastWeek() {
+	public OptionalInt finalizeLastWeek() {
 		return finalizeWeek(weekStartOf(today()).minusWeeks(1));
 	}
 
 	/**
-	 * 그 주의 순위를 일요일까지 집계해 저장하고, 10위 안의 그룹 피드에 소식을 남긴다. 이미 확정한 주면 아무것도 하지 않는다.
-	 * 행마다 ON CONFLICT DO NOTHING이고 소식은 실제로 저장한 행에만 남겨, 겹쳐 실행돼도 소식이 두 번 생기지 않는다.
+	 * 그 주의 순위를 일요일까지 집계해 저장하고, 10위 안의 그룹 피드에 소식을 남긴다. 저장한 그룹 수(그룹이 없던 주도 확정은 되고 0).
+	 * 주마다 하나인 확정 표식을 먼저 넣어 선점하고, 이미 확정했거나 다른 실행이 확정했으면 아무것도 하지 않고 비어 있다.
+	 * 결과 행·소식도 ON CONFLICT DO NOTHING이고 소식은 실제로 저장한 행에만 남긴다.
 	 */
 	@Transactional
-	public int finalizeWeek(LocalDate weekStart) {
-		if (rankingRepository.isFinalized(weekStart)) {
-			return 0;
+	public OptionalInt finalizeWeek(LocalDate weekStart) {
+		if (!rankingRepository.claimRun(weekStart)) {
+			return OptionalInt.empty();
 		}
 		LocalDate feedDate = weekStart.plusWeeks(1);
 		int saved = 0;
@@ -120,7 +125,8 @@ public class GroupRankingService {
 					feedDate);
 			}
 		}
-		return saved;
+		rankingRepository.completeRun(weekStart, saved);
+		return OptionalInt.of(saved);
 	}
 
 	/**

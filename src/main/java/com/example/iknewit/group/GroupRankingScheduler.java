@@ -24,10 +24,7 @@ public class GroupRankingScheduler {
 	@Scheduled(cron = "${group.ranking.finalize-cron:0 0 1 * * *}", zone = "Asia/Seoul")
 	public void scheduled() {
 		try {
-			int saved = rankingService.finalizeLastWeek();
-			if (saved > 0) {
-				log.info("지난주 그룹 순위 확정: 그룹 {}개", saved);
-			}
+			rankingService.finalizeLastWeek().ifPresent(saved -> log.info("지난주 그룹 순위 확정: 그룹 {}개", saved));
 		} catch (RuntimeException e) {
 			log.error("지난주 그룹 순위 확정 실패: error={}", e.getClass().getSimpleName());
 		}

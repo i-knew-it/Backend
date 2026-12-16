@@ -37,7 +37,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.annotation.Transactional;
 
 // 스터디 그룹 4단계: 그룹 간 주간 순위. 테스트마다 롤백된다.
-// 순위는 DB의 모든 그룹을 보므로 시작할 때 기존 그룹의 순위 참여를 끈다(같은 트랜잭션이라 롤백된다)
+// 순위는 DB의 모든 그룹을 보므로 시작할 때 기존 그룹의 순위 참여를 끄고, 지난주 확정 결과·표식도 지운다
+// (같은 트랜잭션이라 롤백된다). 순위 참여를 끈 기존 그룹도 확정 결과에는 RANKING_DISABLED로 저장되므로
+// 확정 테스트는 저장한 전체 수가 아니라 이 테스트가 만든 그룹의 행만 확인한다(PR #92 리뷰)
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
@@ -64,6 +66,13 @@ class GroupRankingApiTest {
 		Instant noon = TODAY.atTime(12, 0).atZone(GroupActivityService.GROUP_ZONE).toInstant();
 		rankingService.useClock(Clock.fixed(noon, ZoneOffset.UTC));
 		jdbcTemplate.update("update study_groups set ranking_enabled = false");
+		jdbcTemplate.update("delete from group_weekly_rankings where week_start = ?", java.sql.Date.valueOf(LAST_MONDAY));
+		jdbcTemplate.update("delete from group_weekly_ranking_runs where week_start = ?", java.sql.Date.valueOf(LAST_MONDAY));
+	}
+
+	private String storedStatus(String groupId) {
+		return jdbcTemplate.queryForObject("select status from group_weekly_rankings where week_start = ? and group_id = ?",
+			String.class, java.sql.Date.valueOf(LAST_MONDAY), groupId);
 	}
 
 	@AfterEach
@@ -268,8 +277,10 @@ class GroupRankingApiTest {
 			.andExpect(jsonPath("$.items[0].learnedSlots").value(6))
 			.andExpect(jsonPath("$.items[0].totalSlots").value(21));
 
-		assertThat(rankingService.finalizeLastWeek()).isEqualTo(2);
-		assertThat(rankingService.finalizeLastWeek()).isZero(); // 이미 확정했으면 아무것도 하지 않는다
+		assertThat(rankingService.finalizeLastWeek()).isPresent();
+		assertThat(rankingService.finalizeLastWeek()).isEmpty(); // 이미 확정했으면 아무것도 하지 않는다
+		assertThat(storedStatus(a.id())).isEqualTo("RANKED");
+		assertThat(storedStatus(b.id())).isEqualTo("RANKED");
 
 		// 확정 뒤 이번 주에 가입한 사람이 있어도 저장한 결과를 그대로 준다
 		User late = saveUser();
@@ -298,6 +309,26 @@ class GroupRankingApiTest {
 		assertThat(jdbcTemplate.queryForObject("select count(*) from group_feed_items where type = 'WEEKLY_RANK' "
 			+ "and group_id in (?, ?) and feed_date = ?", Integer.class, a.id(), b.id(),
 			java.sql.Date.valueOf(MONDAY))).isEqualTo(2);
+	}
+
+	@Test
+	void 그룹이_없던_주도_확정되고_확정한_주의_그룹이_모두_지워져도_확정_상태가_남는다() throws Exception {
+		// 그룹이 하나도 없던 주: 결과 행은 없지만 확정은 된다
+		LocalDate empty = LocalDate.of(2001, 1, 1);
+		assertThat(rankingService.finalizeWeek(empty)).hasValue(0);
+		assertThat(rankingService.finalizeWeek(empty)).isEmpty();
+
+		// 지난주를 확정한 뒤 그 주의 그룹을 모두 지워도(결과 행은 CASCADE) 확정한 주로 남는다
+		jdbcTemplate.update("delete from group_weekly_rankings where week_start = ?", java.sql.Date.valueOf(LAST_MONDAY));
+		Group a = group("지울 그룹", 3);
+		learned(a.member(0), LAST_MONDAY);
+		assertThat(rankingService.finalizeLastWeek()).isPresent();
+		jdbcTemplate.update("delete from group_weekly_rankings where week_start = ?", java.sql.Date.valueOf(LAST_MONDAY));
+		jdbcTemplate.update("delete from study_groups where id = ?", a.id());
+		assertThat(rankingService.finalizeLastWeek()).isEmpty();
+		rankings(saveUser(), "last").andExpect(status().isOk())
+			.andExpect(jsonPath("$.finalized").value(true))
+			.andExpect(jsonPath("$.items.length()").value(0));
 	}
 
 	@Test
