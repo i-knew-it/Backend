@@ -25,6 +25,8 @@ env:
 
 jobs:
   build:
+    # 수동 실행은 main에서만 배포한다(다른 브랜치로 실행하면 latest 이미지를 덮어쓰고, 역할도 main만 허락한다, PR #95 리뷰)
+    if: github.ref == 'refs/heads/main'
     # 서버(t4g)가 Arm이라 Arm 러너에서 바로 만든다(에뮬레이션보다 빠르다)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -88,12 +90,10 @@ jobs:
           caddyfile=$(base64 -w0 deploy/Caddyfile)
           commands=$(jq -cn --arg s "$script" --arg c "$caddyfile" --arg img "$NEW_IMAGE" '[
             "set -euo pipefail",
-            "mkdir -p /opt/iknewit",
+            "mkdir -p /opt/iknewit/caddy",
             "echo \($s) | base64 -d > /opt/iknewit/deploy.sh",
-            "echo \($c) | base64 -d > /opt/iknewit/Caddyfile.new",
-            "changed=0; cmp -s /opt/iknewit/Caddyfile.new /opt/iknewit/Caddyfile || changed=1",
-            "mv /opt/iknewit/Caddyfile.new /opt/iknewit/Caddyfile",
-            "CADDYFILE_CHANGED=$changed bash /opt/iknewit/deploy.sh \($img)"
+            "echo \($c) | base64 -d > /opt/iknewit/caddy/Caddyfile",
+            "bash /opt/iknewit/deploy.sh \($img)"
           ]')
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
@@ -121,5 +121,7 @@ jobs:
           echo "결과: $status"
           [ "$status" = Success ]
 
+      # 여기서 실패하면 앱은 서버 안에서 정상이고(deploy.sh가 확인) 바깥 경로(DNS·인증서·Caddy·보안 그룹)가 문제라는 뜻이다.
+      # 앱을 되돌려도 고쳐지지 않으므로 자동으로 되돌리지 않고 실패로 알린다
       - name: 밖에서 HTTPS로 확인
         run: curl -fsS --retry 10 --retry-delay 3 --retry-all-errors https://api.anunjul.app/health

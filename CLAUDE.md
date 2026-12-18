@@ -77,8 +77,8 @@
 ### 배포 (CD)
 
 - `main`에 머지하면 `.github/workflows/deploy.yml`이 Arm 이미지(`ghcr.io/i-knew-it/backend:<커밋 SHA>`, 공개)를 만들고, GitHub OIDC로 AWS 역할을 빌려(키 없음) SSM으로 EC2에 `deploy/deploy.sh`를 보내 실행한다. 저장소 변수 `AWS_DEPLOY_ROLE_ARN`·`EC2_INSTANCE_ID`가 필요하다. 수동 실행은 Actions의 Deploy → Run workflow
-- 서버(`iknewit-api`, t4g.small, 서울, `api.anunjul.app` = 탄력적 IP)는 `/opt/iknewit/`에 `.env.prod`(사람이 직접 만든다, 저장소에 넣지 않는다)·`secrets/`·`Caddyfile`·`deploy.sh`를 둔다. Caddy 컨테이너가 HTTPS(Let's Encrypt 자동 발급·갱신)를 맡고 같은 Docker 네트워크의 앱으로 넘긴다. 앱 포트는 `127.0.0.1:8080`에만 열린다. SSH는 열지 않고 Session Manager로 접속한다
-- `deploy.sh`는 새 이미지로 바꾼 뒤 `/health`가 200이 될 때까지(최대 3분) 기다리고, 기동 중에 꺼지거나 재시작되면 바로 실패로 보고 **이전 이미지로 되돌린 뒤 실패로 끝난다**(워크플로도 실패). 서버 한 대라 교체하는 동안(기동 약 15초) 요청이 실패한다. DB 마이그레이션은 되돌리지 않으므로, 이전 버전과 함께 쓸 수 없는 마이그레이션은 나눠서 배포한다
+- 서버(`iknewit-api`, t4g.small, 서울, `api.anunjul.app` = 탄력적 IP)는 `/opt/iknewit/`에 `.env.prod`(사람이 직접 만든다, 저장소에 넣지 않는다)·`secrets/`·`caddy/Caddyfile`(폴더째 마운트: 파일 하나를 마운트하면 교체한 새 파일이 컨테이너에 보이지 않는다)·`deploy.sh`·`last-good-image`(마지막 정상 이미지)를 둔다. Caddy 컨테이너가 HTTPS(Let's Encrypt 자동 발급·갱신)를 맡고 같은 Docker 네트워크의 앱으로 넘긴다. 앱 포트는 `127.0.0.1:8080`에만 열린다. SSH는 열지 않고 Session Manager로 접속한다
+- `deploy.sh`는 `flock`으로 배포를 하나씩만 실행하고, Caddy가 멈춰 있으면 켜고 매번 설정을 다시 읽힌다(실패하면 앱을 건드리기 전에 중단). 새 이미지로 바꾼 뒤 `/health`가 200이 될 때까지(최대 3분) 기다리고, 기동 중에 꺼지거나 재시작되면 바로 실패로 보고(컨테이너 생성 실패도 같다, 요청마다 5초 제한) **이전 이미지로 되돌린 뒤 실패로 끝난다**(워크플로도 실패). 앞선 배포가 끊겨 컨테이너가 없으면 `last-good-image`로 되돌린다. 마지막 바깥 HTTPS 확인이 실패하면 앱은 정상이고 바깥 경로(DNS·인증서·보안 그룹) 문제라 되돌리지 않는다. 수동 실행은 `main`에서만 된다. 서버 한 대라 교체하는 동안(기동 약 15초) 요청이 실패한다. DB 마이그레이션은 되돌리지 않으므로, 이전 버전과 함께 쓸 수 없는 마이그레이션은 나눠서 배포한다
 - 컨테이너 로그는 10MB × 5개로 제한한다(`docker logs iknewit`)
 
 ### Claude 작업 시 유의
@@ -397,7 +397,7 @@ GET    /admin/ai-usage
 ## 보안 규칙
 
 - 비밀번호: bcrypt 해시 저장
-- 무차별 대입 방어: 같은 이메일+IP 로그인 5회 연속 실패 시 15분 차단, IP당 분당 20회 제한(로그인·가입·닉네임 중복 확인 합산). 서버 메모리 기반이라 재시작 시 초기화되고 서버를 여러 대로 늘리면 Redis 등으로 교체 필요. 프록시(Nginx, Vercel rewrite 등) 뒤에서는 서버가 보는 IP가 프록시 IP라 모든 사용자가 한 IP로 묶여 같이 차단되므로, 실제 클라이언트 IP를 받도록 환경변수 `FORWARD_HEADERS_STRATEGY`(`framework` 또는 `native`)로 `server.forward-headers-strategy`를 켜야 한다. 기본값은 꺼짐(`none`)이다 — 신뢰하는 프록시 없이 켜면 `X-Forwarded-For`를 위조해 이 제한을 피할 수 있으므로 배포 구성(HTTPS, Nginx 유무)이 정해진 뒤에 켠다. Vercel이 이 헤더에 실제 IP를 넣어 주는지는 배포 후 확인이 필요하다
+- 무차별 대입 방어: 같은 이메일+IP 로그인 5회 연속 실패 시 15분 차단, IP당 분당 20회 제한(로그인·가입·닉네임 중복 확인 합산). 서버 메모리 기반이라 재시작 시 초기화되고 서버를 여러 대로 늘리면 Redis 등으로 교체 필요. 프록시(Nginx, Vercel rewrite 등) 뒤에서는 서버가 보는 IP가 프록시 IP라 모든 사용자가 한 IP로 묶여 같이 차단되므로, 실제 클라이언트 IP를 받도록 환경변수 `FORWARD_HEADERS_STRATEGY`(`framework` 또는 `native`)로 `server.forward-headers-strategy`를 켜야 한다. 기본값은 꺼짐(`none`)이다 — 신뢰하는 프록시 없이 켜면 `X-Forwarded-For`를 위조해 이 제한을 피할 수 있으므로 배포 구성(HTTPS, Nginx 유무)이 정해진 뒤에 켠다. **운영은 `native`**: 같은 서버의 Caddy가 바로 연결한 상대의 IP를 넘기고 바깥에서 보낸 같은 헤더는 버리므로 위조할 수 없고, Tomcat은 Docker 내부 IP(Caddy)에서 온 헤더만 믿는다. 다만 프론트가 Vercel rewrite로 API를 부르면 Caddy가 보는 상대는 Vercel이라 사용자들이 Vercel IP 몇 개로 묶일 수 있다(배포 후 확인, 해결하려면 프론트가 `app.anunjul.app` 같은 같은 사이트 주소에서 `api.anunjul.app`을 직접 부르는 방법이 있다)
 - 로그인 실패 응답은 이메일 존재 여부와 무관하게 동일(INVALID_CREDENTIALS)
 - 비밀번호 재설정: 토큰은 SHA-256 해시만 저장하고 1회용·30분이며, 새로 요청하면 이전 링크는 무효. 요청 응답과 횟수 제한(같은 이메일 1시간 3회)은 가입 여부와 무관하게 동일해야 한다. 재설정에 성공하면 해당 사용자의 모든 Refresh Token을 삭제한다. 메일은 SMTP(로컬 Mailpit, 운영 AWS SES SMTP)로 트랜잭션 커밋 후 비동기 발송하며, 로그에 이메일·토큰을 남기지 않는다
 - 소셜 로그인은 이메일이 인증된(email_verified) 계정만 허용하고, 같은 이메일의 일반 계정과 자동 연동하지 않는다
