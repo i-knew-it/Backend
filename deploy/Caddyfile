@@ -1,0 +1,8 @@
+# HTTPS를 맡는 프록시. 인증서를 Let's Encrypt에서 자동으로 받고 갱신한다(80·443 포트가 열려 있어야 한다)
+# 서버의 /opt/iknewit/caddy/에 놓인다(폴더째 마운트). 앱은 같은 Docker 네트워크의 iknewit 컨테이너. 채팅 스트리밍(SSE)은 Caddy가 알아서 바로바로 흘려보낸다
+# Caddy는 바로 연결한 상대의 IP를 X-Forwarded-For로 넘기고, 바깥에서 보낸 같은 헤더는 믿지 않는다(위조 방지).
+# 앱은 FORWARD_HEADERS_STRATEGY=native로 이 값을 실제 클라이언트 IP로 쓴다(로그인 시도 제한)
+api.anunjul.app {
+	encode zstd gzip
+	reverse_proxy iknewit:8080
+}
