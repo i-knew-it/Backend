@@ -74,6 +74,13 @@
 - 환경변수는 워크플로에 적은 가짜 값이다. **실제 키를 넣지 않는다**(가짜로 바꾸는 것을 빠뜨린 테스트가 실제 AI를 불러 비용이 나가지 않게). 앱이 기동할 때 꼭 필요한 환경변수를 새로 만들면 여기에도 가짜 값을 추가해야 CI가 통과한다
 - 테스트는 빈 DB와 UTC에서도 통과해야 한다(로컬 DB에 있던 데이터나 한국 시간에 기대지 않는다)
 
+### 배포 (CD)
+
+- `main`에 머지하면 `.github/workflows/deploy.yml`이 Arm 이미지(`ghcr.io/i-knew-it/backend:<커밋 SHA>`, 공개)를 만들고, GitHub OIDC로 AWS 역할을 빌려(키 없음) SSM으로 EC2에 `deploy/deploy.sh`를 보내 실행한다. 저장소 변수 `AWS_DEPLOY_ROLE_ARN`·`EC2_INSTANCE_ID`가 필요하다. 수동 실행은 Actions의 Deploy → Run workflow
+- 서버(`iknewit-api`, t4g.small, 서울, `api.anunjul.app` = 탄력적 IP)는 `/opt/iknewit/`에 `.env.prod`(사람이 직접 만든다, 저장소에 넣지 않는다)·`secrets/`·`Caddyfile`·`deploy.sh`를 둔다. Caddy 컨테이너가 HTTPS(Let's Encrypt 자동 발급·갱신)를 맡고 같은 Docker 네트워크의 앱으로 넘긴다. 앱 포트는 `127.0.0.1:8080`에만 열린다. SSH는 열지 않고 Session Manager로 접속한다
+- `deploy.sh`는 새 이미지로 바꾼 뒤 `/health`가 200이 될 때까지(최대 3분) 기다리고, 기동 중에 꺼지거나 재시작되면 바로 실패로 보고 **이전 이미지로 되돌린 뒤 실패로 끝난다**(워크플로도 실패). 서버 한 대라 교체하는 동안(기동 약 15초) 요청이 실패한다. DB 마이그레이션은 되돌리지 않으므로, 이전 버전과 함께 쓸 수 없는 마이그레이션은 나눠서 배포한다
+- 컨테이너 로그는 10MB × 5개로 제한한다(`docker logs iknewit`)
+
 ### Claude 작업 시 유의
 
 - 커밋·푸시·PR 생성은 사용자가 직접 한다. Claude는 명령어와 PR 본문 초안만 안내한다.

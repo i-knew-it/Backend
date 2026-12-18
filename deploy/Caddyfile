@@ -1,0 +1,6 @@
+# HTTPS를 맡는 프록시. 인증서를 Let's Encrypt에서 자동으로 받고 갱신한다(80·443 포트가 열려 있어야 한다)
+# 앱은 같은 Docker 네트워크의 iknewit 컨테이너. 채팅 스트리밍(SSE)은 Caddy가 알아서 바로바로 흘려보낸다
+api.anunjul.app {
+	encode zstd gzip
+	reverse_proxy iknewit:8080
+}
