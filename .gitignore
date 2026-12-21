@@ -5,6 +5,7 @@ HELP.md
 application-local.yaml
 application-local.yml
 .env
+.env.prod
 
 ### Copilot modernize 자동 생성물 ###
 .github/modernize/

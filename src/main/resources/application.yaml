@@ -3,12 +3,15 @@ spring:
     name: iknewit
 
   datasource:
-    url: jdbc:postgresql://localhost:5432/${DB_NAME:iknewit}
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:iknewit}
     username: ${DB_USERNAME:iknewit}
     password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
 
   jpa:
+    # 요청이 끝날 때까지 JPA 세션(과 그 안의 DB 연결)을 붙잡는 Open-in-View를 끈다. 모든 DB 접근은 서비스의 트랜잭션 안에서
+    # DTO로 끝내고 있어서 컨트롤러 단계의 지연 로딩이 필요 없다. 꼬리 질문 SSE처럼 오래 이어지는 응답에서는 연결 풀을 고갈시킨다
+    open-in-view: false
     hibernate:
       ddl-auto: validate # 스키마는 Flyway(db/migration)가 관리, Hibernate는 검증만 수행
     show-sql: true
@@ -18,11 +21,59 @@ spring:
         format_sql: true
 
   ai:
-    openai:
-      api-key: ${OPENAI_API_KEY:}
+    anthropic:
+      # 값은 환경변수(로컬은 application-local.yaml)로 주입. 비어 있으면 호출이 실패해 피드백이 FAILED가 된다(앱은 기동됨)
+      api-key: ${ANTHROPIC_API_KEY:}
+      # 느린 응답이 분석 스레드를 오래 붙잡지 않도록 제한. 재시도는 1회(기본 2회는 최악의 경우 3배 시간)
+      timeout: 30s
+      max-retries: 1
       chat:
         options:
-          model: gpt-4o-mini
+          # 모델은 아래 ai.feedback.model 한 곳에서만 바꾼다
+          model: ${ai.feedback.model}
+
+  mail:
+    # 기본값은 로컬 Mailpit(docker compose). 운영은 환경변수로 SES SMTP 값을 넣는다
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: false
+      mail.smtp.starttls.enable: false
+      # 메일 서버가 느려도 발송 스레드가 오래 매달리지 않도록 제한 (ms)
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+
+  security:
+    oauth2:
+      client:
+        registration:
+          google:
+            # 값은 환경변수(로컬은 application-local.yaml)로 주입. 없으면 기동 실패
+            client-id: ${GOOGLE_CLIENT_ID}
+            client-secret: ${GOOGLE_CLIENT_SECRET}
+            # openid를 빼서 일반 OAuth2(userinfo 조회)로 처리 → 이후 카카오도 같은 경로로 추가 가능
+            scope: profile,email
+            # Google Cloud Console의 "승인된 리디렉션 URI"와 정확히 같아야 함.
+            # 기본값은 요청 주소({baseUrl})에서 자동 계산(로컬). 프록시 뒤(예: Vercel이 /api/...를 EC2로 전달)에서는
+            # 서버가 보는 주소가 브라우저가 보는 주소와 달라서 틀어지므로, 운영은 GOOGLE_REDIRECT_URI로 전체 주소를 직접 지정한다
+            # 예: https://anunjul.vercel.app/api/auth/oauth2/callback/google
+            redirect-uri: "${GOOGLE_REDIRECT_URI:{baseUrl}/auth/oauth2/callback/{registrationId}}"
+
+server:
+  # 프록시 뒤에서 실제 클라이언트 IP(X-Forwarded-For)를 읽을지. 기본은 끔(none).
+  # 신뢰하는 프록시가 없는데 켜면 누구나 헤더로 IP를 위조해 로그인 시도 제한을 피할 수 있으므로,
+  # 배포 구성(Nginx 등)이 정해진 뒤에 FORWARD_HEADERS_STRATEGY=framework(또는 native)로 켠다
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
+  servlet:
+    session:
+      # 세션은 소셜 로그인 핸드셰이크(state 저장) 동안에만 잠깐 사용하고 성공 시 폐기한다
+      timeout: 5m
+      cookie:
+        http-only: true
+        same-site: lax # Google에서 돌아오는 최상위 이동에는 Lax가 필요 (Strict는 전송 안 됨)
 
 springdoc:
   swagger-ui:
@@ -31,6 +82,108 @@ springdoc:
     tags-sorter: alpha
 
 jwt:
-  secret: ${JWT_SECRET:}
-  access-token-expiration: 15m
-  refresh-token-expiration: 30d
+  secret: ${JWT_SECRET:} # 32바이트 이상 필수 (없으면 기동 실패)
+  access-token-expiration: 30m
+  refresh-token-expiration: 7d
+  # Rotation 직후 이 시간 안에 같은 토큰이 다시 오면 탈취가 아니라 동시 요청(여러 탭 등)으로 본다
+  refresh-reuse-grace: 10s
+
+auth:
+  rate-limit:
+    login-max-failures: 5 # 같은 이메일+IP에서 연속 실패 허용 횟수
+    login-block-duration: 15m # 초과 시 차단 시간 (마지막 실패 기준)
+    ip-max-per-minute: 20 # IP당 분당 로그인+가입+비밀번호 재설정 시도 상한
+    password-reset-max-per-hour: 3 # 같은 이메일로 비밀번호 재설정 메일을 요청할 수 있는 횟수 (메일 폭탄 방지)
+    password-reset-window: 1h
+  email-verification:
+    token-lifetime: PT30M # 가입 전 이메일 인증을 마친 뒤 가입까지 쓸 수 있는 시간 (인증 토큰 유효 시간)
+
+ai:
+  feedback:
+    # 피드백 분석 모델. 모델을 바꿀 때는 이 값과 아래 단가를 함께 바꾼다 (환경변수 ANTHROPIC_MODEL로도 덮어쓸 수 있음)
+    model: ${ANTHROPIC_MODEL:claude-haiku-5-5}
+    # 응답(JSON) 최대 토큰. 판정 항목이 많아도 충분한 값
+    max-tokens: 2048
+    # 분석 요청 뒤 이 시간이 지나도 PENDING이면 분석이 끊긴 것(서버 재시작 등)으로 보고 FAILED로 되돌려 재시도할 수 있게 한다.
+    # 정상 분석은 AI 호출 타임아웃(30초, 재시도 1회) 안에 끝나므로 그보다 충분히 길어야 한다
+    stale-pending-timeout: 10m
+    # 위 조건의 PENDING을 찾는 작업의 실행 주기 (ISO-8601). 갇힌 답변은 최대 timeout + 이 주기 안에 풀린다
+    stale-check-interval: PT1M
+    # 모델 단가 (USD / 1M 토큰). Anthropic 가격표 기준 claude-haiku-5-5: 입력 0.10, 출력 0.50 (프롬프트 100K 토큰 이하)
+    # ai_usage_logs.estimated_cost_usd 계산에 쓴다. 프롬프트가 100K를 넘는 일은 없으므로 상위 단가는 적용하지 않는다
+    input-price-per-million-tokens: 0.10
+    output-price-per-million-tokens: 0.50
+  note:
+    # 학습 노트(마크다운) 최대 토큰. 판정 JSON보다 훨씬 길어서 피드백(max-tokens)과 따로 둔다. 모델과 단가는 위 설정을 같이 쓴다
+    max-tokens: 4096
+
+chat:
+  free:
+    # 자유 채팅의 사용자당 하루(사용자 타임존 기준 날짜) AI 호출 한도. AI를 부르기 전에 횟수를 예약해서 세므로 실패한 호출도 포함된다.
+    # 0 이하이면 한도를 끈다: 로컬 개발·테스트에서 한도 없이 쓰려면 환경변수 CHAT_FREE_DAILY_LIMIT=0 (운영에서는 끄지 않는다)
+    daily-limit: ${CHAT_FREE_DAILY_LIMIT:30}
+
+learning:
+  auto-complete:
+    # 피드백을 처음 확인한 뒤 이 시간이 지나도 학습 완료를 누르지 않으면 이탈로 보고 자동으로 완료한다
+    after: 30m
+    # 위 조건의 답변을 찾는 작업의 실행 주기 (ISO-8601)
+    check-interval: PT1M
+    # 한 주기에 처리하는 최대 답변 수
+    batch-size: 100
+
+firebase:
+  # FCM 발송용 서비스 계정 JSON 파일의 경로(환경변수 FIREBASE_CREDENTIALS_PATH). 비어 있으면 Firebase를 초기화하지 않고
+  # 알림 발송을 끈 채로 기동한다(로컬 개발·테스트). 파일 자체는 저장소에 넣지 않는다
+  credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
+
+storage:
+  # 프로필 이미지 저장소. bucket이 비어 있으면 저장소를 쓰지 않고(이미지 API는 503) 기동한다(테스트 기본값)
+  # 로컬: endpoint=MinIO 주소(http://localhost:9000) + access/secret-key. 운영: endpoint·키를 비우면 AWS S3 + EC2 역할(IAM) 자격 증명
+  endpoint: ${STORAGE_ENDPOINT:}
+  bucket: ${STORAGE_BUCKET:}
+  region: ${STORAGE_REGION:ap-northeast-2}
+  access-key: ${STORAGE_ACCESS_KEY:}
+  secret-key: ${STORAGE_SECRET_KEY:}
+  # 업로드 주소(Presigned PUT)와 이미지 읽기 주소(Presigned GET)의 유효 시간
+  upload-url-ttl: PT5M
+  read-url-ttl: PT1H
+
+account:
+  deletion:
+    # 탈퇴 후 복구할 수 있는 기간. 지나면 완전 삭제 스케줄러가 모든 학습 데이터를 지운다
+    grace-period: P30D
+  purge:
+    # 유예가 끝난 계정을 지우는 시각 (Asia/Seoul). 테스트에서는 "-"로 끈다(build.gradle)
+    cron: "0 0 4 * * *"
+
+notification:
+  scheduler:
+    # 알림 시각이 된 사용자를 찾는 작업의 실행 주기 (ISO-8601)
+    interval: PT1M
+    # 알림 시각부터 이 시간 안이면 아직 안 보낸 사용자를 대상으로 본다(서버 재시작·지연으로 정확한 분을 놓쳐도 그날 알림이 사라지지 않게)
+    catch-up-window: PT30M
+    # 대상을 한 번에 조회하는 사용자 수(페이지 크기). 한 주기에 모든 대상을 페이지 단위로 끝까지 처리한다
+    batch-size: 200
+
+app:
+  # CORS 허용 origin (쉼표로 여러 개 가능). 쿠키 인증을 쓰므로 "*" 불가. 소셜 로그인 후 리다이렉트는 첫 번째 값 사용
+  frontend-url: ${FRONTEND_URL:http://localhost:3000}
+  # 소셜 로그인 후 프론트 경로 (프론트가 이 경로의 페이지를 구현해야 함)
+  oauth2-success-path: /auth/callback
+  oauth2-failure-path: /login
+  # 비밀번호 재설정 메일의 링크 경로 ({FRONTEND_URL}{경로}?token=...). 프론트가 이 경로의 페이지를 구현해야 함
+  password-reset-path: /reset-password
+  # 발신 주소. 운영(SES)에서는 SES에서 인증된 주소여야 함
+  mail-from: ${MAIL_FROM:no-reply@anunjul.app}
+  # Refresh Token 쿠키 Path. 브라우저가 API를 부르는 경로와 같아야 쿠키가 전송된다.
+  # 로컬(프론트가 API를 직접 호출)은 /auth, 프론트가 /api/... 로 프록시하면 /api/auth (환경변수 REFRESH_COOKIE_PATH)
+  refresh-cookie-path: ${REFRESH_COOKIE_PATH:/auth}
+
+group:
+  feed:
+    # 30일 지난 그룹 활동 피드를 지우는 시각 (Asia/Seoul). 테스트에서는 "-"로 끈다(build.gradle)
+    cleanup-cron: "0 30 4 * * *"
+  ranking:
+    # 지난주 그룹 순위를 확정하는 시각 (Asia/Seoul, 매일 돌고 이미 확정했으면 건너뜀). 테스트에서는 "-"로 끈다(build.gradle)
+    finalize-cron: "0 0 1 * * *"
