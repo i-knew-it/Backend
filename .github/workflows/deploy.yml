@@ -85,15 +85,16 @@ jobs:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           NEW_IMAGE: ${{ needs.build.outputs.image }}
         run: |
-          # 파일 내용은 base64로 실어 보내 따옴표·줄바꿈이 깨지지 않게 한다
+          # 파일 내용은 base64로 실어 보내 따옴표·줄바꿈이 깨지지 않게 한다. 배포마다 전용 폴더에 내려놓아 겹쳐도 서로 덮어쓰지 않는다
           script=$(base64 -w0 deploy/deploy.sh)
           caddyfile=$(base64 -w0 deploy/Caddyfile)
-          commands=$(jq -cn --arg s "$script" --arg c "$caddyfile" --arg img "$NEW_IMAGE" '[
+          commands=$(jq -cn --arg s "$script" --arg c "$caddyfile" --arg img "$NEW_IMAGE" --arg run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" '[
             "set -euo pipefail",
-            "mkdir -p /opt/iknewit/caddy",
-            "echo \($s) | base64 -d > /opt/iknewit/deploy.sh",
-            "echo \($c) | base64 -d > /opt/iknewit/caddy/Caddyfile",
-            "bash /opt/iknewit/deploy.sh \($img)"
+            "run=/opt/iknewit/runs/\($run)",
+            "mkdir -p $run",
+            "echo \($s) | base64 -d > $run/deploy.sh",
+            "echo \($c) | base64 -d > $run/Caddyfile",
+            "bash $run/deploy.sh \($img)"
           ]')
           command_id=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \

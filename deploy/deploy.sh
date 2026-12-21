@@ -1,13 +1,16 @@
 #!/bin/bash
 # 운영 서버(EC2)에서 실행하는 배포 스크립트. GitHub Actions가 SSM으로 보내 root로 실행한다(.github/workflows/deploy.yml)
 #   사용법: deploy.sh <이미지>   예: deploy.sh ghcr.io/i-knew-it/backend:<커밋 SHA>
-# 1) 다른 배포와 겹치지 않게 잠근다 2) 새 이미지를 받는다 3) Caddy(HTTPS)를 켜 두고 설정을 다시 읽힌다
+# 워크플로는 배포마다 /opt/iknewit/runs/<실행 번호>/에 이 스크립트와 Caddyfile을 따로 내려놓고 실행한다. 공용 파일을 바로 덮어쓰면
+# 앞선 배포가 실행 중인 스크립트나 읽을 설정이 바뀐다(PR #95 2차 리뷰). 공용 Caddyfile은 잠금을 얻은 뒤에만 바꾼다
+# 1) 다른 배포와 겹치지 않게 잠근다 2) 새 이미지를 받는다 3) Caddy(HTTPS)를 켜 두고 이 배포의 설정을 적용한다
 # 4) 앱을 새 이미지로 바꾸고 /health가 200이 될 때까지 기다린다 5) 실패하면 이전 이미지로 되돌리고 실패로 끝낸다
 # 서버 한 대라 교체하는 동안(기동 약 15초) 요청이 실패할 수 있다
 set -euo pipefail
 
 IMAGE="${1:?사용법: deploy.sh <이미지>}"
 BASE=/opt/iknewit                 # .env.prod, secrets/, caddy/Caddyfile이 있는 곳
+RUN_DIR="$(cd "$(dirname "$0")" && pwd)" # 이 배포의 전용 폴더(이 스크립트와 Caddyfile이 있다)
 APP=iknewit
 PROXY=iknewit-caddy
 NET=iknewit
@@ -35,7 +38,14 @@ if ! flock -w 600 9; then
 	exit 1
 fi
 
-mkdir -p "$BASE/secrets"
+mkdir -p "$BASE/secrets" "$BASE/caddy"
+# 잠금 안에서만 공용 Caddy 설정을 바꾼다. 지난 실행 폴더는 최근 5개만 남긴다
+if [ -f "$RUN_DIR/Caddyfile" ]; then
+	cp "$RUN_DIR/Caddyfile" "$BASE/caddy/Caddyfile"
+fi
+if [ -d "$BASE/runs" ]; then
+	ls -1dt "$BASE"/runs/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf
+fi
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 
 log "이미지 받기: $IMAGE"
@@ -56,18 +66,32 @@ elif ! running "$PROXY"; then
 fi
 # 바뀌었는지 기억하지 않고 매번 다시 읽힌다. 기억에 기대면 앞선 실패 뒤 재시도에서 바뀐 설정을 건너뛸 수 있다.
 # 읽기에 실패하면(설정 오류 등) Caddy는 예전 설정으로 계속 돌기 때문에, 앱을 건드리기 전에 배포를 실패로 끝낸다
-if ! out=$(docker exec "$PROXY" caddy reload --config /etc/caddy/Caddyfile 2>&1); then
+# Caddy를 막 만들었거나 켰다면 관리 API가 준비되기 전이라 거절될 수 있어 20초 동안 다시 시도한다(설정 오류도 20초 뒤에 알게 된다)
+reload_caddy() {
+	local out=""
+	for _ in $(seq 1 10); do
+		if out=$(docker exec "$PROXY" caddy reload --config /etc/caddy/Caddyfile 2>&1); then
+			return 0
+		fi
+		sleep 2
+	done
+	printf '%s\n' "$out"
+	return 1
+}
+if ! out=$(reload_caddy); then
 	log "Caddy 설정을 적용하지 못했습니다(앱은 바꾸지 않았습니다):"
 	echo "$out" | grep -v '"level":"info"' || true
 	exit 1
 fi
 
 # --- 앱 교체 ---
+# 되돌릴 대상은 마지막으로 정상 확인된 이미지다. 지금 떠 있는 컨테이너는 앞선 배포가 확인 전에 끊긴 검증 안 된 이미지일 수 있다(PR #95 2차 리뷰).
+# 기록이 없을 때(이 방식 이전에 띄운 서버)만 지금 컨테이너의 이미지를 쓴다
 PREVIOUS=""
-if exists "$APP"; then
+if [ -s "$LAST_GOOD" ]; then
+	PREVIOUS=$(cat "$LAST_GOOD")
+elif exists "$APP"; then
 	PREVIOUS=$(docker inspect --format '{{.Config.Image}}' "$APP")
-elif [ -s "$LAST_GOOD" ]; then
-	PREVIOUS=$(cat "$LAST_GOOD") # 앞선 배포가 교체 도중 끊겨 컨테이너가 없는 경우
 fi
 
 start_app() {
@@ -120,8 +144,13 @@ fi
 log "새 이미지가 정상 응답하지 않았습니다. 마지막 로그:"
 docker logs --tail 60 "$APP" 2>&1 || true
 stop_app
-if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$IMAGE" ]; then
-	log "이전 이미지로 되돌림: $PREVIOUS"
+if [ -n "$PREVIOUS" ]; then
+	# 같은 버전을 다시 배포하다 일시적으로 실패했어도 앱이 꺼진 채 남지 않게 한 번 더 켠다(PR #95 2차 리뷰)
+	if [ "$PREVIOUS" = "$IMAGE" ]; then
+		log "같은 이미지로 다시 시작: $PREVIOUS"
+	else
+		log "이전 이미지로 되돌림: $PREVIOUS"
+	fi
 	if start_app "$PREVIOUS" && healthy; then
 		log "되돌리기 성공"
 	else
