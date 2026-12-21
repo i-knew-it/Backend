@@ -1,6 +1,7 @@
 #!/bin/bash
 # 운영 서버(EC2)에서 실행하는 배포 스크립트. GitHub Actions가 SSM으로 보내 root로 실행한다(.github/workflows/deploy.yml)
-#   사용법: deploy.sh <이미지>   예: deploy.sh ghcr.io/i-knew-it/backend:<커밋 SHA>
+#   사용법: deploy.sh <이미지> [실행 번호]   예: deploy.sh ghcr.io/i-knew-it/backend@sha256:… 12345
+#   이미지는 태그가 아니라 지문(digest)으로 받는다. 같은 커밋을 다시 빌드해 같은 태그로 올려도 확인한 바로 그 이미지로 되돌리기 위해서다
 # 워크플로는 배포마다 /opt/iknewit/runs/<실행 번호>/에 이 스크립트와 Caddyfile을 따로 내려놓고 실행한다. 공용 파일을 바로 덮어쓰면
 # 앞선 배포가 실행 중인 스크립트나 읽을 설정이 바뀐다(PR #95 2차 리뷰). 공용 Caddyfile은 잠금을 얻은 뒤에만 바꾼다
 # 1) 다른 배포와 겹치지 않게 잠근다 2) 새 이미지를 받는다 3) Caddy(HTTPS)를 켜 두고 이 배포의 설정을 적용한다
@@ -8,12 +9,15 @@
 # 서버 한 대라 교체하는 동안(기동 약 15초) 요청이 실패할 수 있다
 set -euo pipefail
 
-IMAGE="${1:?사용법: deploy.sh <이미지>}"
+IMAGE="${1:?사용법: deploy.sh <이미지> [실행 번호]}"
+RUN_NO="${2:-0}"                   # GitHub 실행 번호(늘어나기만 한다). 늦게 도착한 오래된 배포를 건너뛰는 데 쓴다
+REPO="${IMAGE%%@*}"; REPO="${REPO%:*}" # 이미지 저장소 이름(정리 대상)
 BASE=/opt/iknewit                 # .env.prod, secrets/, caddy/Caddyfile이 있는 곳
 RUN_DIR="$(cd "$(dirname "$0")" && pwd)" # 이 배포의 전용 폴더(이 스크립트와 Caddyfile이 있다)
 APP=iknewit
 PROXY=iknewit-caddy
 NET=iknewit
+LAST_RUN="$BASE/last-run"          # 잠금을 얻어 시작한 마지막 실행 번호
 LAST_GOOD="$BASE/last-good-image" # 마지막으로 정상 확인된 이미지. 컨테이너가 없어져도 되돌릴 대상을 알 수 있게 파일로 남긴다
 HEALTH_URL=http://127.0.0.1:8080/health
 HEALTH_WAIT_SECONDS=${HEALTH_WAIT_SECONDS:-180}
@@ -33,23 +37,47 @@ fi
 
 # 배포 두 개가 같은 컨테이너를 동시에 바꾸지 않게 한다(GitHub 실행이 끊긴 뒤 다시 실행한 경우 등). 앞의 배포가 끝날 때까지 기다린다
 exec 9>"$BASE/deploy.lock"
-if ! flock -w 600 9; then
-	log "다른 배포가 10분 넘게 진행 중이라 중단합니다"
+if ! flock -w 300 9; then
+	log "다른 배포가 5분 넘게 진행 중이라 중단합니다"
 	exit 1
 fi
+# 이 실행이 끝나면(성공·실패 모두) 완료 표시를 남긴다. 정리는 완료된 폴더만 지운다(잠금을 기다리는 배포의 폴더를 지우지 않게)
+trap 'touch "$RUN_DIR/.done"' EXIT
+# 더 나중에 시작된 배포가 이미 지나갔으면 이 배포는 오래된 것이다(앞선 GitHub 실행이 끊긴 뒤 늦게 도착한 명령 등). 덮어쓰지 않는다
+if [ "$RUN_NO" != 0 ] && [ -s "$LAST_RUN" ] && [ "$RUN_NO" -lt "$(cat "$LAST_RUN")" ]; then
+	log "더 최신 배포(실행 $(cat "$LAST_RUN"))가 이미 적용돼 이 배포(실행 $RUN_NO)는 건너뜁니다"
+	exit 0
+fi
+[ "$RUN_NO" != 0 ] && echo "$RUN_NO" > "$LAST_RUN"
 
 mkdir -p "$BASE/secrets" "$BASE/caddy"
-# 잠금 안에서만 공용 Caddy 설정을 바꾼다. 지난 실행 폴더는 최근 5개만 남긴다
-if [ -f "$RUN_DIR/Caddyfile" ]; then
-	cp "$RUN_DIR/Caddyfile" "$BASE/caddy/Caddyfile"
-fi
+# 완료된 실행 폴더는 최근 5개만 남긴다
 if [ -d "$BASE/runs" ]; then
-	ls -1dt "$BASE"/runs/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf
+	# 조건이 거짓인 마지막 줄은 실패(1)로 끝나 pipefail 때문에 스크립트가 멈추므로 if로 쓴다
+	for d in $(ls -1dt "$BASE"/runs/*/ 2>/dev/null); do
+		if [ -f "$d/.done" ]; then echo "$d"; fi
+	done | tail -n +6 | xargs -r rm -rf
 fi
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 
 log "이미지 받기: $IMAGE"
 docker pull --quiet "$IMAGE" >/dev/null
+docker pull --quiet caddy:2.11 >/dev/null
+
+# --- Caddy 설정 준비 ---
+# 잠금 안에서만 공용 설정을 바꾼다. 바꾸기 전에 검사해서, 잘못된 설정이 공용 파일에 남아 다음 Caddy 재시작 때 HTTPS가 멈추는 일을 막는다
+NEW_CADDYFILE=0
+if [ -f "$RUN_DIR/Caddyfile" ] && ! cmp -s "$RUN_DIR/Caddyfile" "$BASE/caddy/Caddyfile"; then
+	if ! out=$(docker run --rm -v "$RUN_DIR/Caddyfile:/check/Caddyfile:ro" caddy:2.11 \
+		caddy validate --config /check/Caddyfile --adapter caddyfile 2>&1); then
+		log "새 Caddy 설정이 잘못되어 배포를 멈춥니다(앱과 지금 설정은 그대로입니다):"
+		echo "$out" | grep -v '"level":"info"' || true
+		exit 1
+	fi
+	[ -f "$BASE/caddy/Caddyfile" ] && cp "$BASE/caddy/Caddyfile" "$BASE/caddy/Caddyfile.prev"
+	cp "$RUN_DIR/Caddyfile" "$BASE/caddy/Caddyfile"
+	NEW_CADDYFILE=1
+fi
 
 # --- HTTPS 프록시 ---
 # 설정 파일 하나가 아니라 설정만 든 폴더를 마운트한다. 파일 하나를 마운트하면 호스트에서 파일을 바꿔도(새 파일로 교체)
@@ -81,6 +109,10 @@ reload_caddy() {
 if ! out=$(reload_caddy); then
 	log "Caddy 설정을 적용하지 못했습니다(앱은 바꾸지 않았습니다):"
 	echo "$out" | grep -v '"level":"info"' || true
+	# 적용하지 못한 설정을 공용 파일에 남기지 않는다(다음 재시작 때 예전처럼 뜨도록)
+	if [ "$NEW_CADDYFILE" = 1 ] && [ -f "$BASE/caddy/Caddyfile.prev" ]; then
+		cp "$BASE/caddy/Caddyfile.prev" "$BASE/caddy/Caddyfile"
+	fi
 	exit 1
 fi
 
@@ -127,7 +159,7 @@ healthy() {
 # 지금 것과 직전 것만 남기고 이 앱의 이미지를 지운다(직전 것은 다음 배포의 되돌리기용). Caddy 이미지는 건드리지 않는다
 clean_images() {
 	local keep=" $(docker image inspect --format '{{.Id}}' "$IMAGE" ${PREVIOUS:+"$PREVIOUS"} 2>/dev/null | tr '\n' ' ') "
-	docker images --no-trunc --format '{{.ID}}' "${IMAGE%:*}" | sort -u | while read -r id; do
+	docker images --no-trunc --format '{{.ID}}' "$REPO" | sort -u | while read -r id; do
 		case "$keep" in *" $id "*) ;; *) docker rmi -f "$id" >/dev/null 2>&1 || true ;; esac
 	done
 }
