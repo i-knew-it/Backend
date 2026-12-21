@@ -701,3 +701,24 @@ for d in $(ls -1dt runs/*/); do [ -f "$d/.done" ] && echo "$d"; done | tail -n +
 
 **관련**: [개발 일지 12-16 5-7번](dev-log/2026-12-16.md), `deploy/deploy.sh`
 
+
+## 2026-12-21 · AWS가 GitHub Actions에게 역할을 빌려주지 않는다: OIDC `sub` 형식이 바뀌었다
+
+**상황**: 첫 운영 배포에서 GitHub Actions가 키 없이(OIDC) AWS 역할을 빌리는 단계가 `Not authorized to perform sts:AssumeRoleWithWebIdentity`로 12번 재시도 끝에 실패했다. 역할은 AWS 콘솔의 "웹 자격 증명" 마법사로 만들었고, 신뢰 정책에는 조직·저장소·브랜치가 정확히 들어 있었다.
+
+**원인** (저장소 설정 API로 확인)
+- GitHub는 2026년 4월부터 OIDC 토큰의 `sub`에 **바뀌지 않는 조직·저장소 번호**를 붙이는 형식을 도입했다. 이름만으로 믿으면, 저장소를 지운 뒤 누군가 같은 이름으로 다시 만들어 남의 클라우드 권한을 빌릴 수 있기 때문이다. 7월 15일 이후 만든 저장소는 기본으로 새 형식이다
+- 우리 저장소가 보내는 값: `repo:i-knew-it@360518185/Backend@1469637606:ref:refs/heads/main`
+- AWS 콘솔 마법사가 채운 값: `repo:i-knew-it/Backend:ref:refs/heads/main` → 한 글자도 맞지 않아 거절
+- `GET /repos/{owner}/{repo}/actions/oidc/customization/sub`가 로그인 없이 `use_immutable_subject: true`와 실제 접두사를 알려 줬다
+
+**해결**
+- 신뢰 정책의 `sub` 조건을 실제 값으로 바꾸고, 와일드카드 없는 `StringEquals`로 고정했다(이 저장소의 `main` 브랜치만)
+
+**배운 점**
+- 인증이 "권한 없음"으로만 실패할 때는 **상대가 실제로 보내는 값**을 먼저 확인한다. 콘솔이 채워 준 값이 최신 형식이라는 보장은 없다
+- 바뀐 형식은 귀찮지만 보안상 이득이다: 저장소 번호까지 묶여 있어서 이름을 재사용한 저장소는 이 역할을 쓸 수 없다
+- 인터넷의 OIDC 예제 대부분이 예전 형식이라 그대로 따라 하면 새 저장소에서는 실패한다
+
+**관련**: [개발 일지 12-21](dev-log/2026-12-21.md), [GitHub 변경 공지](https://blog.github.com/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/), `.github/workflows/deploy.yml`
+
