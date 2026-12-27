@@ -145,6 +145,51 @@ class SocialAuthServiceTest {
 	}
 
 	@Test
+	void 제공자_쪽에서_이메일을_바꾸면_다음_로그인_때_계정_이메일도_바뀐다() {
+		String sub = "g-" + UUID.randomUUID();
+		String newEmail = uniqueEmail();
+		AuthResult first = socialAuthService.loginOrSignup(info(google(sub, uniqueEmail(), true, "tester")));
+
+		AuthResult second = socialAuthService.loginOrSignup(info(google(sub, newEmail.toUpperCase(), true, "tester")));
+
+		assertThat(second.user().id()).isEqualTo(first.user().id());
+		assertThat(second.user().email()).isEqualTo(newEmail);
+		em.clear();
+		assertThat(userRepository.findById(first.user().id()).orElseThrow().getEmail()).isEqualTo(newEmail);
+	}
+
+	@Test
+	void 바뀐_이메일을_다른_활성_계정이_쓰고_있으면_이메일은_그대로_두고_로그인한다() {
+		String sub = "g-" + UUID.randomUUID();
+		String oldEmail = uniqueEmail();
+		String takenEmail = uniqueEmail();
+		AuthResult first = socialAuthService.loginOrSignup(info(google(sub, oldEmail, true, "tester")));
+		socialAuthService.loginOrSignup(info(google("g-" + UUID.randomUUID(), takenEmail, true, "other")));
+
+		AuthResult second = socialAuthService.loginOrSignup(info(google(sub, takenEmail, true, "tester")));
+
+		assertThat(second.user().id()).isEqualTo(first.user().id());
+		assertThat(second.user().email()).isEqualTo(oldEmail);
+	}
+
+	@Test
+	void 바뀐_이메일이_탈퇴_유예_중인_계정의_것이면_가져가지_않는다() {
+		String sub = "g-" + UUID.randomUUID();
+		String oldEmail = uniqueEmail();
+		String pendingEmail = uniqueEmail();
+		socialAuthService.loginOrSignup(info(google(sub, oldEmail, true, "tester")));
+		AuthResult leaving = socialAuthService.loginOrSignup(
+			info(google("g-" + UUID.randomUUID(), pendingEmail, true, "other")));
+		User pending = userRepository.findById(leaving.user().id()).orElseThrow();
+		pending.softDelete();
+		userRepository.saveAndFlush(pending);
+
+		AuthResult second = socialAuthService.loginOrSignup(info(google(sub, pendingEmail, true, "tester")));
+
+		assertThat(second.user().email()).isEqualTo(oldEmail);
+	}
+
+	@Test
 	void 같은_이메일의_일반_계정이_있으면_자동_연동하지_않고_거절한다() {
 		String email = uniqueEmail();
 		userRepository.saveAndFlush(User.builder().email(email).passwordHash("{bcrypt}x").nickname(TestNicknames.unique("기존회원"))

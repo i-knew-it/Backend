@@ -37,6 +37,7 @@ public class SocialAuthService {
 	 *  - 없으면 신규 가입. 단, 같은 이메일의 다른 계정이 이미 있으면 자동 연동하지 않고 거절한다
 	 *    (이메일만 믿고 연동하면 계정 탈취에 악용될 수 있음)
 	 *  - 이메일이 인증되지 않은 소셜 계정은 거절한다
+	 *  - 제공자 쪽에서 이메일을 바꿨으면 우리 계정의 이메일도 맞춘다(syncEmail)
 	 */
 	@Transactional
 	public AuthResult loginOrSignup(OAuth2UserInfo info) {
@@ -84,7 +85,33 @@ public class SocialAuthService {
 		// 토큰 갱신 등과 겹칠 때 startSession의 "전체 삭제"가 그쪽이 새로 넣은 토큰을 지우지 못해 단일 디바이스 정책이 깨진다.
 		// 잠금 조회가 비면 그 사이 탈퇴 처리된 계정이므로 실패시킨다
 		userRepository.findByIdForUpdate(user.getId()).orElseThrow(() -> new ApiException(ErrorCode.OAUTH_FAILED));
+		syncEmail(user, email);
 		return authService.startSession(user);
+	}
+
+	/**
+	 * 이미 가입한 소셜 계정의 이메일을 제공자가 인증해 준 지금 이메일로 맞춘다. 소셜 계정은 탈퇴와 복구를 메일 인증번호로 확인하므로,
+	 * 옛 주소가 남으면 본인은 번호를 받지 못하고 옛 메일함을 가진 사람이 받게 된다.
+	 * 새 이메일을 다른 계정(활성 또는 탈퇴 유예 중)이 쓰고 있으면 바꾸지 않고 로그인만 시킨다. 계정은 제공자의 회원번호로 확인했으므로
+	 * 로그인까지 막을 이유는 없고, 유예 중인 계정의 이메일을 가져가면 그 계정을 복구할 수 없게 된다.
+	 */
+	private void syncEmail(User user, String email) {
+		if (email.equals(user.getEmail())) {
+			return;
+		}
+		// 가입과 같은 순서(활성 → 유예)로 확인한다
+		if (userRepository.existsByEmailAndDeletedAtIsNull(email)
+			|| userRepository.findFirstByEmailAndDeletedAtAfterOrderByDeletedAtDesc(email,
+				deletionPolicy.cutoff(Instant.now())).isPresent()) {
+			return;
+		}
+		user.changeEmail(email);
+		try {
+			userRepository.saveAndFlush(user);
+		} catch (DataIntegrityViolationException e) {
+			// 확인과 저장 사이에 같은 이메일로 다른 계정이 생긴 경우. 다시 로그인하면 이메일을 그대로 두고 들어간다
+			throw new ApiException(ErrorCode.OAUTH_FAILED);
+		}
 	}
 
 	/**

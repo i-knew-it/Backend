@@ -10,7 +10,6 @@ import com.example.iknewit.user.UserRepository;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -56,7 +55,7 @@ class KakaoLoginFlowTest {
 
 	private static HttpServer startServer() {
 		try {
-			HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 			server.createContext("/oauth/token", exchange -> {
 				tokenRequestBody = URLDecoder.decode(
 					new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8), StandardCharsets.UTF_8);
@@ -174,18 +173,20 @@ class KakaoLoginFlowTest {
 	}
 
 	@Test
-	void 다시_로그인하면_이메일이_바뀌었어도_같은_계정이다() throws Exception {
+	void 카카오에서_이메일을_바꾸고_로그인하면_같은_계정의_이메일이_바뀐다() throws Exception {
 		long id = newKakaoId();
 		String email = uniqueEmail();
 		String changedEmail = uniqueEmail();
 		userInfoJson = userInfo(id, email, true, true, "tester");
 		login();
+		String userId = userRepository.findByEmailAndDeletedAtIsNull(email).orElseThrow().getId();
 
 		userInfoJson = userInfo(id, changedEmail, true, true, "tester");
 		MvcResult again = login();
 
 		assertThat(again.getResponse().getRedirectedUrl()).isEqualTo(FRONTEND + "/auth/callback");
-		assertThat(userRepository.findByEmailAndDeletedAtIsNull(changedEmail)).isEmpty();
+		assertThat(userRepository.findByEmailAndDeletedAtIsNull(changedEmail).orElseThrow().getId()).isEqualTo(userId);
+		assertThat(userRepository.findByEmailAndDeletedAtIsNull(email)).isEmpty();
 	}
 
 	@Test
