@@ -165,7 +165,7 @@ public class AuthController {
 	@Operation(summary = "비밀번호 재설정 메일 요청",
 		description = "이메일 로그인 계정이면 재설정 링크가 담긴 메일을 보냅니다(링크 30분 유효, 1회용). "
 			+ "**가입된 이메일인지와 상관없이 항상 같은 200 응답**을 주므로, 화면에는 \"가입된 이메일이라면 안내 메일을 보냈습니다\"처럼 안내하세요. "
-			+ "Google로만 가입한 계정에는 메일을 보내지 않습니다. 같은 이메일은 1시간에 3회까지 요청할 수 있습니다.")
+			+ "소셜 로그인으로만 가입한 계정에는 메일을 보내지 않습니다. 같은 이메일은 1시간에 3회까지 요청할 수 있습니다.")
 	@ApiResponse(responseCode = "200", description = "요청 접수 (메일 발송 여부는 알려주지 않음)")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: 이메일 형식 오류")
 	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS: 같은 이메일 1시간 3회 또는 같은 IP 분당 20회 초과 (Retry-After 헤더)")
@@ -177,7 +177,7 @@ public class AuthController {
 	}
 
 	@Operation(summary = "계정 복구 인증번호 받기",
-		description = "탈퇴 처리 중(30일 유예)인 구글 계정을 복구할 때 이메일로 6자리 인증번호를 보냅니다(10분 유효). "
+		description = "탈퇴 처리 중(30일 유예)인 소셜 계정을 복구할 때 이메일로 6자리 인증번호를 보냅니다(10분 유효). "
 			+ "가입·탈퇴 여부를 알려주지 않기 위해 결과와 상관없이 항상 204입니다(유예 중인 비밀번호 없는 계정일 때만 실제 발송). "
 			+ "비밀번호로 가입한 계정은 인증번호 없이 비밀번호로 복구합니다.")
 	@ApiResponse(responseCode = "204", description = "요청 접수")
@@ -190,8 +190,8 @@ public class AuthController {
 	}
 
 	@Operation(summary = "탈퇴 처리 중인 계정 복구",
-		description = "로그인(또는 구글 로그인)에서 ACCOUNT_PENDING_DELETION을 받은 계정을 30일 안에 복구하고 바로 로그인시킵니다. "
-			+ "비밀번호로 가입한 계정은 {email, password}, 구글 계정은 {email, code}(메일로 받은 인증번호)를 보냅니다. "
+		description = "로그인(또는 소셜 로그인)에서 ACCOUNT_PENDING_DELETION을 받은 계정을 30일 안에 복구하고 바로 로그인시킵니다. "
+			+ "비밀번호로 가입한 계정은 {email, password}, 소셜 계정은 {email, code}(메일로 받은 인증번호)를 보냅니다. "
 			+ "응답은 로그인과 같습니다(Access Token + Refresh 쿠키). 유예 중에 다른 사람이 같은 닉네임을 쓰게 됐으면 "
 			+ "뒤에 숫자를 붙인 닉네임으로 복구됩니다.")
 	@ApiResponse(responseCode = "200", description = "복구 및 로그인 성공")

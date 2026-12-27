@@ -17,6 +17,7 @@ class ProductionSettingsCheckTest {
 		ProductionSettingsCheck.REQUIRED.forEach(name -> env.setProperty(name, "secret-value"));
 		env.setProperty("FRONTEND_URL", "https://anunjul.vercel.app");
 		env.setProperty("GOOGLE_REDIRECT_URI", "https://anunjul.vercel.app/api/auth/oauth2/callback/google");
+		env.setProperty("KAKAO_REDIRECT_URI", "https://anunjul.vercel.app/api/auth/oauth2/callback/kakao");
 		env.setActiveProfiles("prod");
 		return env;
 	}

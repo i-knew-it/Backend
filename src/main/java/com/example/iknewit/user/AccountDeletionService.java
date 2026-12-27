@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 회원 탈퇴(명세 F-09 "계정 삭제"). 바로 지우지 않고 deleted_at을 찍어 유예(30일)에 들어간다.
- * - 본인 확인: 비밀번호가 있는 계정은 비밀번호, 없는 계정(구글)은 메일로 받은 6자리 코드. Access Token만으로는 탈퇴할 수 없다
+ * - 본인 확인: 비밀번호가 있는 계정은 비밀번호, 없는 계정(소셜 가입)은 메일로 받은 6자리 코드. Access Token만으로는 탈퇴할 수 없다
  * - 탈퇴하면 바로 모든 기기에서 로그아웃(Refresh Token 삭제)되고 알림이 멈춘다(FCM 토큰 삭제). 남은 메일 인증번호는 무효로
  *   만든다(발송 제한 이력은 남긴다). 학습 데이터는 유예 동안 남는다
  * - 유예 중에는 로그인·가입 대신 복구를 안내하고(409 ACCOUNT_PENDING_DELETION), 유예가 끝나면 AccountPurgeScheduler가 지운다
@@ -50,13 +50,14 @@ public class AccountDeletionService {
 	}
 
 	/**
-	 * 비밀번호가 없는 계정(구글)에 탈퇴 확인 코드를 보낸다. 비밀번호가 있는 계정은 비밀번호로 확인하므로 400이다.
+	 * 비밀번호가 없는 계정(소셜 가입)에 탈퇴 확인 코드를 보낸다. 비밀번호가 있는 계정은 비밀번호로 확인하므로 400이다.
 	 * 재발송 간격(60초)·시간당 횟수(5회)에 걸리면 429와 Retry-After를 준다(로그인한 본인이라 숨길 것이 없다).
 	 */
 	// 읽기 전용으로 두면 안 된다: 안에서 부르는 issue()가 이 트랜잭션에 참여해 코드 행을 쓴다
 	@Transactional
 	public void sendDeletionCode(String userId) {
-		User user = userRepository.findByIdAndDeletedAtIsNull(userId)
+		// 사용자 행을 잠근다. 소셜 로그인이 이메일을 바꾸는 중이면 끝난 뒤의 새 이메일로 보낸다(옛 이메일에 유효한 번호가 남지 않게)
+		User user = userRepository.findByIdForUpdate(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		if (hasPassword(user)) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "비밀번호로 본인을 확인하는 계정입니다.");

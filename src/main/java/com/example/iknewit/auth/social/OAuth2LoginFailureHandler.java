@@ -12,7 +12,7 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
 
-// Google 인증 단계에서 실패(사용자가 취소, state 불일치, 토큰 교환 실패 등)하면 프론트 로그인 페이지로 보낸다
+// 소셜(Google, 카카오) 인증 단계에서 실패(사용자가 취소, state 불일치, 토큰 교환 실패 등)하면 프론트 로그인 페이지로 보낸다
 @Component
 public class OAuth2LoginFailureHandler implements AuthenticationFailureHandler {
 

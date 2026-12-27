@@ -19,7 +19,8 @@ import org.springframework.util.StringUtils;
 public class ProductionSettingsCheck implements EnvironmentPostProcessor, Ordered {
 
 	static final List<String> REQUIRED = List.of("DB_HOST", "DB_USERNAME", "DB_PASSWORD", "JWT_SECRET", "ANTHROPIC_API_KEY",
-		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "FRONTEND_URL", "REFRESH_COOKIE_PATH",
+		"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI",
+		"KAKAO_CLIENT_ID", "KAKAO_CLIENT_SECRET", "KAKAO_REDIRECT_URI", "FRONTEND_URL", "REFRESH_COOKIE_PATH",
 		"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM", "STORAGE_BUCKET");
 
 	@Override
@@ -40,7 +41,7 @@ public class ProductionSettingsCheck implements EnvironmentPostProcessor, Ordere
 				problems.add(name + ": 값이 없습니다");
 			}
 		}
-		for (String name : List.of("FRONTEND_URL", "GOOGLE_REDIRECT_URI")) {
+		for (String name : List.of("FRONTEND_URL", "GOOGLE_REDIRECT_URI", "KAKAO_REDIRECT_URI")) {
 			String value = environment.getProperty(name);
 			if (StringUtils.hasText(value) && !value.startsWith("https://")) {
 				problems.add(name + ": https:// 주소여야 합니다");
