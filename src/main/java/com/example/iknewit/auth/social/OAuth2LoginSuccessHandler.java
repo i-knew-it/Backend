@@ -18,7 +18,7 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.stereotype.Component;
 
-// Google 인증이 끝나면 호출된다. 사용자를 찾거나 만들고, Refresh Token 쿠키만 세팅한 뒤 프론트로 리다이렉트한다
+// 소셜(Google, 카카오) 인증이 끝나면 호출된다. 사용자를 찾거나 만들고, Refresh Token 쿠키만 세팅한 뒤 프론트로 리다이렉트한다
 @Component
 public class OAuth2LoginSuccessHandler implements AuthenticationSuccessHandler {
 

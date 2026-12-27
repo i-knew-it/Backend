@@ -46,6 +46,8 @@ jobs:
       JWT_SECRET: ci-only-jwt-secret-not-used-anywhere-else-0123456789
       GOOGLE_CLIENT_ID: ci-only
       GOOGLE_CLIENT_SECRET: ci-only
+      KAKAO_CLIENT_ID: ci-only
+      KAKAO_CLIENT_SECRET: ci-only
       ANTHROPIC_API_KEY: ci-only
 
     steps:

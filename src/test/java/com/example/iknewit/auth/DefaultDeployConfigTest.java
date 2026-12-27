@@ -28,6 +28,12 @@ class DefaultDeployConfigTest {
 	}
 
 	@Test
+	void 카카오_콜백도_요청_주소에서_자동_계산하는_템플릿이_기본이다() {
+		assertThat(clientRegistrations.findByRegistrationId("kakao").getRedirectUri())
+			.isEqualTo("{baseUrl}/auth/oauth2/callback/{registrationId}");
+	}
+
+	@Test
 	void 쿠키_Path_기본값은_auth다() {
 		assertThat(environment.getProperty("app.refresh-cookie-path")).isEqualTo("/auth");
 	}

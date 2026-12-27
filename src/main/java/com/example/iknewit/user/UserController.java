@@ -112,11 +112,11 @@ public class UserController {
 	}
 
 	@Operation(summary = "비밀번호 변경",
-		description = "현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다(새 비밀번호 규칙은 가입과 같음). 구글로 가입한 계정은 비밀번호가 없어 400입니다. "
+		description = "현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다(새 비밀번호 규칙은 가입과 같음). 소셜 로그인으로 가입한 계정은 비밀번호가 없어 400입니다. "
 			+ "바꾸면 **다른 기기는 모두 로그아웃**되고(비밀번호 재설정 링크도 무효), 이 기기는 새 Access Token과 Refresh 쿠키를 받아 로그인 상태가 유지됩니다. "
 			+ "응답의 accessToken으로 메모리의 토큰을 바꾸세요. 현재 비밀번호 오답은 401이 아니라 400 INVALID_PASSWORD이고, 5번 틀리면 15분간 429입니다.")
 	@ApiResponse(responseCode = "200", description = "변경 성공 (새 Access Token, Refresh 쿠키 교체)")
-	@ApiResponse(responseCode = "400", description = "INVALID_PASSWORD(현재 비밀번호 오답), VALIDATION_ERROR(규칙 위반, 확인 불일치, 지금과 같은 비밀번호, 비밀번호 없는 구글 계정)")
+	@ApiResponse(responseCode = "400", description = "INVALID_PASSWORD(현재 비밀번호 오답), VALIDATION_ERROR(규칙 위반, 확인 불일치, 지금과 같은 비밀번호, 비밀번호 없는 소셜 계정)")
 	@ApiResponse(responseCode = "429", description = "TOO_MANY_REQUESTS(현재 비밀번호 5회 오답, 15분 차단, Retry-After)")
 	@PatchMapping("/me/password")
 	public ResponseEntity<TokenResponse> changePassword(@AuthenticationPrincipal String userId,
@@ -149,7 +149,7 @@ public class UserController {
 	}
 
 	@Operation(summary = "탈퇴 확인 인증번호 받기",
-		description = "비밀번호가 없는 계정(구글 가입)이 탈퇴할 때 가입 이메일로 6자리 인증번호를 보냅니다(10분 유효). "
+		description = "비밀번호가 없는 계정(소셜 가입)이 탈퇴할 때 가입 이메일로 6자리 인증번호를 보냅니다(10분 유효). "
 			+ "비밀번호로 가입한 계정은 비밀번호로 확인하므로 400입니다. 60초 안에 다시 요청하거나 1시간에 5번을 넘으면 429입니다.")
 	@ApiResponse(responseCode = "204", description = "발송 요청 완료")
 	@ApiResponse(responseCode = "400", description = "VALIDATION_ERROR(비밀번호로 확인하는 계정)")
@@ -161,7 +161,7 @@ public class UserController {
 	}
 
 	@Operation(summary = "회원 탈퇴",
-		description = "본인 확인 뒤 탈퇴 처리합니다. 비밀번호로 가입한 계정은 password, 구글 계정은 메일로 받은 code를 보냅니다. "
+		description = "본인 확인 뒤 탈퇴 처리합니다. 비밀번호로 가입한 계정은 password, 소셜 계정은 메일로 받은 code를 보냅니다. "
 			+ "바로 모든 기기에서 로그아웃되고(Refresh 쿠키도 만료) 알림이 멈춥니다. 30일 동안은 로그인 화면에서 복구할 수 있고"
 			+ "(로그인하면 409 ACCOUNT_PENDING_DELETION), 30일이 지나면 모든 학습 데이터가 완전히 삭제되어 복구할 수 없습니다.")
 	@ApiResponse(responseCode = "204", description = "탈퇴 처리 완료 (30일 유예 시작)")
