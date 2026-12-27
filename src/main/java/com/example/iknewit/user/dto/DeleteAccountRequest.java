@@ -4,7 +4,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /**
- * 탈퇴 본인 확인. 비밀번호가 있는 계정(이메일 가입)은 password, 없는 계정(구글)은 메일로 받은 6자리 code를 보낸다
+ * 탈퇴 본인 확인. 비밀번호가 있는 계정(이메일 가입)은 password, 없는 계정(소셜 가입)은 메일로 받은 6자리 code를 보낸다
  * (POST /users/me/deletion-code). 계정에 맞지 않는 값만 보내면 400이다.
  */
 public record DeleteAccountRequest(

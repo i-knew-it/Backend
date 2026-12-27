@@ -27,7 +27,8 @@ import org.springframework.web.util.UriUtils;
  */
 @SpringBootTest(properties = {
 	"REFRESH_COOKIE_PATH=/api/auth",
-	"GOOGLE_REDIRECT_URI=https://anunjul.vercel.app/api/auth/oauth2/callback/google"
+	"GOOGLE_REDIRECT_URI=https://anunjul.vercel.app/api/auth/oauth2/callback/google",
+	"KAKAO_REDIRECT_URI=https://anunjul.vercel.app/api/auth/oauth2/callback/kakao"
 })
 @AutoConfigureMockMvc
 @Transactional
@@ -74,6 +75,12 @@ class ProxyDeployConfigTest {
 	@Test
 	void Google_콜백_주소를_환경변수의_값으로_쓴다() {
 		assertThat(clientRegistrations.findByRegistrationId("google").getRedirectUri()).isEqualTo(PROXY_REDIRECT_URI);
+	}
+
+	@Test
+	void 카카오_콜백_주소도_환경변수의_값으로_쓴다() {
+		assertThat(clientRegistrations.findByRegistrationId("kakao").getRedirectUri())
+			.isEqualTo("https://anunjul.vercel.app/api/auth/oauth2/callback/kakao");
 	}
 
 	@Test

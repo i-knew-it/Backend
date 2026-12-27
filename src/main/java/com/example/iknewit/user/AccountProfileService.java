@@ -65,7 +65,7 @@ public class AccountProfileService {
 	}
 
 	/**
-	 * 현재 비밀번호를 확인한 뒤 새 비밀번호로 바꾼다. 비밀번호가 없는 계정(구글 가입)은 400이다.
+	 * 현재 비밀번호를 확인한 뒤 새 비밀번호로 바꾼다. 비밀번호가 없는 계정(소셜 가입)은 400이다.
 	 * 현재 비밀번호 오답은 401이 아니라 400 INVALID_PASSWORD이고(프론트가 토큰 만료로 오해해 로그아웃시키지 않게),
 	 * 로그인과 같은 실패 횟수 제한(이메일+IP 5회 → 15분 차단)을 받는다. Access Token이 새어도 현재 비밀번호를 무작위로
 	 * 맞혀 계정을 빼앗을 수 없게 하기 위해서다.
@@ -77,7 +77,7 @@ public class AccountProfileService {
 		User user = userRepository.findByIdForUpdate(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		if (user.getPasswordHash() == null) {
-			throw new ApiException(ErrorCode.VALIDATION_ERROR, "구글로 가입한 계정은 비밀번호가 없어 변경할 수 없습니다.");
+			throw new ApiException(ErrorCode.VALIDATION_ERROR, "소셜 로그인으로 가입한 계정은 비밀번호가 없어 변경할 수 없습니다.");
 		}
 		PasswordPolicy.requireConfirmed(request.newPassword(), request.newPasswordConfirm());
 		PasswordPolicy.requireWithinBcryptLimit(request.newPassword());

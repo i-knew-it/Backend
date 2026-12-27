@@ -4,8 +4,8 @@ package com.example.iknewit.auth.emailcode;
 public enum EmailCodePurpose {
 	// 회원가입 전 이메일 인증
 	SIGNUP,
-	// 비밀번호가 없는 계정(구글)의 탈퇴 확인
+	// 비밀번호가 없는 계정(소셜 가입)의 탈퇴 확인
 	ACCOUNT_DELETE,
-	// 비밀번호가 없는 계정(구글)의 탈퇴 유예 중 복구
+	// 비밀번호가 없는 계정(소셜 가입)의 탈퇴 유예 중 복구
 	ACCOUNT_RESTORE
 }

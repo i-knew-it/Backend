@@ -36,6 +36,6 @@ class EmailCodeMailListenerTest {
 	@Test
 	void 탈퇴_메일은_비밀번호가_아니라_구글_계정_보안을_안내한다() {
 		// 탈퇴 인증번호는 비밀번호가 없는 구글 계정에만 간다
-		assertThat(build(EmailCodePurpose.ACCOUNT_DELETE).getText()).contains("구글 계정").doesNotContain("비밀번호");
+		assertThat(build(EmailCodePurpose.ACCOUNT_DELETE).getText()).contains("구글·카카오 계정").doesNotContain("비밀번호");
 	}
 }
