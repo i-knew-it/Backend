@@ -757,9 +757,11 @@ for d in $(ls -1dt runs/*/); do [ -f "$d/.done" ] && echo "$d"; done | tail -n +
 **해결**
 - 소셜 로그인 때 제공자가 인증한 이메일이 저장된 것과 다르면 새 이메일로 맞춘다
 - 새 이메일을 다른 활성 계정이나 탈퇴 유예 중인 계정이 쓰고 있으면 바꾸지 않고 로그인만 시킨다. 유예 계정의 이메일을 가져가면 그 계정을 복구할 수 없게 된다
+- **첫 수정에도 문제가 있었다**(2차 리뷰): 사용자 엔티티를 통째로 저장해서, 로그인하는 사이에 바뀐 닉네임이나 온보딩 상태를 옛 값으로 덮어쓸 수 있었다. 이메일 열만, 다른 계정이 쓰지 않을 때만 바꾸는 한 문장의 UPDATE로 고치고, 옛 이메일로 보낸 인증번호는 무효로 만들었다
 
 **배운 점**
 - 외부에서 받아 저장한 값은 복사본이라 시간이 지나면 원본과 달라진다. 그 값을 본인 확인에 쓴다면 언제 맞출지도 정해야 한다
 - 로그인, 탈퇴, 복구처럼 본인을 확인하는 곳이 여러 군데면 모두 같은 사람을 가리키는지 함께 봐야 한다
+- JPA는 기본으로 모든 열을 UPDATE한다. 행을 잠가도 **잠그기 전에 읽은 엔티티**는 옛 값 그대로라, 한 열만 바꾸려다 다른 열을 되돌릴 수 있다
 
-**관련**: [개발 일지 12-27](dev-log/2026-12-27.md), `SocialAuthService.syncEmail`, `AccountDeletionService`, `AccountRestoreService`
+**관련**: [개발 일지 12-27](dev-log/2026-12-27.md), `SocialAuthService.syncEmail`, `UserRepository.changeEmailIfFree`, `AccountDeletionService`, `AccountRestoreService`

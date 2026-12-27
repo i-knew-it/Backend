@@ -2,6 +2,7 @@ package com.example.iknewit.auth.social;
 
 import com.example.iknewit.auth.AuthResult;
 import com.example.iknewit.auth.AuthService;
+import com.example.iknewit.auth.emailcode.EmailCodeService;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.user.AccountDeletionPolicy;
@@ -23,12 +24,14 @@ public class SocialAuthService {
 	private final UserRepository userRepository;
 	private final AuthService authService;
 	private final AccountDeletionPolicy deletionPolicy;
+	private final EmailCodeService emailCodeService;
 
 	public SocialAuthService(UserRepository userRepository, AuthService authService,
-		AccountDeletionPolicy deletionPolicy) {
+		AccountDeletionPolicy deletionPolicy, EmailCodeService emailCodeService) {
 		this.userRepository = userRepository;
 		this.authService = authService;
 		this.deletionPolicy = deletionPolicy;
+		this.emailCodeService = emailCodeService;
 	}
 
 	/**
@@ -85,8 +88,7 @@ public class SocialAuthService {
 		// 토큰 갱신 등과 겹칠 때 startSession의 "전체 삭제"가 그쪽이 새로 넣은 토큰을 지우지 못해 단일 디바이스 정책이 깨진다.
 		// 잠금 조회가 비면 그 사이 탈퇴 처리된 계정이므로 실패시킨다
 		userRepository.findByIdForUpdate(user.getId()).orElseThrow(() -> new ApiException(ErrorCode.OAUTH_FAILED));
-		syncEmail(user, email);
-		return authService.startSession(user);
+		return authService.startSession(syncEmail(user, email));
 	}
 
 	/**
@@ -95,23 +97,26 @@ public class SocialAuthService {
 	 * 새 이메일을 다른 계정(활성 또는 탈퇴 유예 중)이 쓰고 있으면 바꾸지 않고 로그인만 시킨다. 계정은 제공자의 회원번호로 확인했으므로
 	 * 로그인까지 막을 이유는 없고, 유예 중인 계정의 이메일을 가져가면 그 계정을 복구할 수 없게 된다.
 	 */
-	private void syncEmail(User user, String email) {
-		if (email.equals(user.getEmail())) {
-			return;
+	private User syncEmail(User user, String email) {
+		String oldEmail = user.getEmail();
+		if (email.equals(oldEmail)) {
+			return user;
 		}
-		// 가입과 같은 순서(활성 → 유예)로 확인한다
-		if (userRepository.existsByEmailAndDeletedAtIsNull(email)
-			|| userRepository.findFirstByEmailAndDeletedAtAfterOrderByDeletedAtDesc(email,
-				deletionPolicy.cutoff(Instant.now())).isPresent()) {
-			return;
-		}
-		user.changeEmail(email);
+		Instant now = Instant.now();
+		int changed;
 		try {
-			userRepository.saveAndFlush(user);
+			changed = userRepository.changeEmailIfFree(user.getId(), email, deletionPolicy.cutoff(now), now);
 		} catch (DataIntegrityViolationException e) {
-			// 확인과 저장 사이에 같은 이메일로 다른 계정이 생긴 경우. 다시 로그인하면 이메일을 그대로 두고 들어간다
+			// 확인과 저장이 한 문장이라 거의 없지만, 같은 순간에 같은 이메일로 가입이 커밋된 경우. 다시 로그인하면
+			// 이메일을 그대로 두고 들어간다
 			throw new ApiException(ErrorCode.OAUTH_FAILED);
 		}
+		if (changed == 1 && oldEmail != null) {
+			// 인증번호는 계정이 아니라 이메일에 묶여 있다. 옛 이메일로 보낸 번호가 그 이메일을 새로 쓰는 계정에 통하지 않게 한다
+			emailCodeService.invalidateAll(oldEmail);
+		}
+		return userRepository.findByIdAndDeletedAtIsNull(user.getId())
+			.orElseThrow(() -> new ApiException(ErrorCode.OAUTH_FAILED));
 	}
 
 	/**

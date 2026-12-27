@@ -74,11 +74,6 @@ public class User extends BaseSoftDeleteEntity {
 		this.nickname = nickname;
 	}
 
-	// 소셜 계정의 이메일이 제공자 쪽에서 바뀌었을 때 맞춘다(탈퇴·복구 인증번호가 이 주소로 간다)
-	public void changeEmail(String email) {
-		this.email = email;
-	}
-
 	// 온보딩 완료 처리. 타임존이 함께 오면 사용자 타임존을 바꾼다(null이면 유지)
 	public void completeOnboarding(String timezone) {
 		this.onboardingCompleted = true;

@@ -7,6 +7,7 @@ import java.util.Optional;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -54,6 +55,19 @@ public interface UserRepository extends JpaRepository<User, String> {
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select u from User u where u.id = :id and u.deletedAt is null")
 	Optional<User> findByIdForUpdate(@Param("id") String id);
+
+	/**
+	 * 새 이메일을 쓰는 다른 계정(활성, 또는 cutoff 이후에 탈퇴한 유예 계정)이 없을 때만 이메일을 바꾼다. 바꿨으면 1, 아니면 0.
+	 * - 이메일 열만 고친다. 엔티티를 저장하면 모든 열을 쓰므로, 읽은 뒤에 다른 요청이 바꾼 닉네임·온보딩 상태를 되돌릴 수 있다
+	 * - 활성과 유예를 한 문장에서 확인한다. 두 번에 나눠 조회하면 그 사이에 복구된 유예 계정을 둘 다 놓칠 수 있다
+	 * 영속성 컨텍스트를 비우므로 호출한 뒤에는 사용자를 다시 조회해야 한다.
+	 */
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update User u set u.email = :email, u.updatedAt = :now where u.id = :id and u.deletedAt is null "
+		+ "and not exists (select 1 from User o where o.email = :email and o.id <> :id "
+		+ "and (o.deletedAt is null or o.deletedAt > :cutoff))")
+	int changeEmailIfFree(@Param("id") String id, @Param("email") String email, @Param("cutoff") Instant cutoff,
+		@Param("now") Instant now);
 
 	// ---------- 탈퇴 유예(soft delete 후 30일) ----------
 

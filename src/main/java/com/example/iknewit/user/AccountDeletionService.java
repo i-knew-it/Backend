@@ -56,7 +56,8 @@ public class AccountDeletionService {
 	// 읽기 전용으로 두면 안 된다: 안에서 부르는 issue()가 이 트랜잭션에 참여해 코드 행을 쓴다
 	@Transactional
 	public void sendDeletionCode(String userId) {
-		User user = userRepository.findByIdAndDeletedAtIsNull(userId)
+		// 사용자 행을 잠근다. 소셜 로그인이 이메일을 바꾸는 중이면 끝난 뒤의 새 이메일로 보낸다(옛 이메일에 유효한 번호가 남지 않게)
+		User user = userRepository.findByIdForUpdate(userId)
 			.orElseThrow(() -> new ApiException(ErrorCode.TOKEN_INVALID));
 		if (hasPassword(user)) {
 			throw new ApiException(ErrorCode.VALIDATION_ERROR, "비밀번호로 본인을 확인하는 계정입니다.");

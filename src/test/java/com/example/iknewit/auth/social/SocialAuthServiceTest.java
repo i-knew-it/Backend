@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.example.iknewit.auth.AuthResult;
 import com.example.iknewit.auth.AuthService;
 import com.example.iknewit.auth.dto.LoginRequest;
+import com.example.iknewit.auth.emailcode.EmailCodePurpose;
+import com.example.iknewit.auth.emailcode.EmailCodeService;
 import com.example.iknewit.common.exception.ApiException;
 import com.example.iknewit.common.exception.ErrorCode;
 import com.example.iknewit.user.AuthProvider;
@@ -34,6 +36,8 @@ class SocialAuthServiceTest {
 	AuthService authService;
 	@Autowired
 	UserRepository userRepository;
+	@Autowired
+	EmailCodeService emailCodeService;
 	@PersistenceContext
 	EntityManager em;
 
@@ -156,6 +160,47 @@ class SocialAuthServiceTest {
 		assertThat(second.user().email()).isEqualTo(newEmail);
 		em.clear();
 		assertThat(userRepository.findById(first.user().id()).orElseThrow().getEmail()).isEqualTo(newEmail);
+	}
+
+	@Test
+	void 이메일을_맞출_때_그사이_바뀐_닉네임과_온보딩_상태를_되돌리지_않는다() {
+		String sub = "g-" + UUID.randomUUID();
+		String newEmail = uniqueEmail();
+		String userId = socialAuthService.loginOrSignup(info(google(sub, uniqueEmail(), true, "tester"))).user().id();
+		// 로그인이 사용자를 읽은 뒤에 다른 요청이 프로필을 바꾼 상황: 엔티티는 옛 값으로 남기고 DB만 바꾼다
+		User stale = userRepository.findById(userId).orElseThrow();
+		String newNickname = TestNicknames.unique("바꾼이름");
+		em.createNativeQuery("update users set nickname = :nickname, onboarding_completed = true where id = :id")
+			.setParameter("nickname", newNickname).setParameter("id", userId).executeUpdate();
+		assertThat(stale.getNickname()).isNotEqualTo(newNickname);
+
+		socialAuthService.loginOrSignup(info(google(sub, newEmail, true, "tester")));
+
+		em.flush();
+		em.clear();
+		User saved = userRepository.findById(userId).orElseThrow();
+		assertThat(saved.getEmail()).isEqualTo(newEmail);
+		assertThat(saved.getNickname()).isEqualTo(newNickname);
+		assertThat(saved.isOnboardingCompleted()).isTrue();
+	}
+
+	@Test
+	void 이메일이_바뀌면_옛_이메일로_보낸_인증번호는_무효가_된다() {
+		String sub = "g-" + UUID.randomUUID();
+		String oldEmail = uniqueEmail();
+		socialAuthService.loginOrSignup(info(google(sub, oldEmail, true, "tester")));
+		emailCodeService.issue(oldEmail, EmailCodePurpose.ACCOUNT_DELETE);
+		em.flush();
+		assertThat(usableCodesOf(oldEmail)).isEqualTo(1);
+
+		socialAuthService.loginOrSignup(info(google(sub, uniqueEmail(), true, "tester")));
+
+		assertThat(usableCodesOf(oldEmail)).isZero();
+	}
+
+	private long usableCodesOf(String email) {
+		return (Long) em.createQuery("select count(c) from EmailCode c where c.email = :email and c.expiresAt > :now")
+			.setParameter("email", email).setParameter("now", java.time.Instant.now()).getSingleResult();
 	}
 
 	@Test
